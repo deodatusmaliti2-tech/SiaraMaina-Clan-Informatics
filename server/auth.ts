@@ -288,7 +288,7 @@ export async function authenticateRequest(req: Request): Promise<AppUserProfile 
               displayName: fbUser.displayName || (fbUser.email ? fbUser.email.split("@")[0] : "User"),
               role: isOwner ? "admin" : "viewer",
               approved: isOwner,
-              active: isOwner,
+              active: true,
               createdAt: new Date().toISOString(),
               lastLoginAt: new Date().toISOString(),
             };

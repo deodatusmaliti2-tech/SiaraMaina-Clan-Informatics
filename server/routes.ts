@@ -86,19 +86,62 @@ apiRouter.get(["/readiness", "/health"], async (req: Request, res: Response) => 
 
 apiRouter.get(["/db/handshake", "/db/pulse"], async (req: Request, res: Response) => {
   try {
-    const stats = await dbEngine.getStats();
+    const [stats, activeMembers] = await Promise.all([
+      dbEngine.getStats(),
+      dbEngine.getMembers(false),
+    ]);
+    const sortedCanonical = activeMembers
+      .map((m: any) =>
+        [
+          m?.id || m?.recordId || "",
+          m?.firstName || "",
+          m?.middleName || "",
+          m?.lastName || "",
+          m?.clanMemberNumber || "",
+          m?.branchType || "",
+          m?.sex || "",
+          m?.dob || "",
+          m?.dod || "",
+          m?.deceased ? "1" : "0",
+          m?.occupation || "",
+          m?.organization || m?.employer || "",
+          m?.location || m?.residence || "",
+          m?.education || "",
+          m?.course || "",
+          m?.employment || "",
+          m?.maritalStatus || "",
+          m?.phone || "",
+          m?.whatsapp || "",
+          m?.email || "",
+          m?.fatherId || "",
+          m?.motherId || "",
+          m?.spouseId || "",
+          Array.isArray(m?.siblingIds) ? m.siblingIds.join(",") : "",
+          m?.narrative || "",
+        ].join("|")
+      )
+      .sort()
+      .join("\n");
+    const dataHash = crypto.createHash("sha1").update(sortedCanonical).digest("hex").slice(0, 16);
+
+    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+    res.setHeader("Pragma", "no-cache");
+    res.setHeader("Expires", "0");
     res.json({
       success: true,
       database: "Cloud Firestore Enterprise (Verified Native Project)",
       engine: "Firestore NoSQL Persistent Database",
       projectId: firebaseAppletConfig.projectId,
       databaseId: firebaseAppletConfig.firestoreDatabaseId,
-      count: stats.totalRecords,
+      count: activeMembers.length,
+      dataHash,
+      version: dataHash,
       recycleBinCount: stats.recycleBinCount,
       totalUsers: stats.totalUsers,
       approvedUsers: stats.approvedUsers,
       clientsConnected: syncManager.getActiveClientCount(),
       handshakeTime: new Date().toISOString(),
+      timestamp: new Date().toISOString(),
       message: "Handshake verified. Cloud Firestore is the permanent database authority.",
     });
   } catch (err: any) {
