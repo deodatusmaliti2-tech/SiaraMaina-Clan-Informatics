@@ -209,15 +209,15 @@
   {
     "id": "member-1788458537589",
     "firstName": "John",
-    "deletedAt": "2026-11-28T17:40:05.088Z",
+    "deletedAt": "2026-11-28T18:06:33.885Z",
     "deletedBy": "google_sheets_sync",
-    "sheetConfirmedDeletedAt": "2026-11-28T17:40:05.137Z"
+    "sheetConfirmedDeletedAt": "2026-11-28T18:06:33.926Z"
   },
   {
     "id": "CLAN-000363",
     "firstName": "John",
-    "deletedAt": "2026-11-28T17:40:05.115Z",
+    "deletedAt": "2026-11-28T18:06:33.908Z",
     "deletedBy": "google_sheets_sync",
-    "sheetConfirmedDeletedAt": "2026-11-28T17:40:05.137Z"
+    "sheetConfirmedDeletedAt": "2026-11-28T18:06:33.926Z"
   }
 ]
