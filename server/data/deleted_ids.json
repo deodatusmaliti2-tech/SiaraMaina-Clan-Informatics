@@ -205,19 +205,5 @@
     "deletedAt": "2026-11-26T19:31:45.434Z",
     "deletedBy": "deodatusmaliti2@gmail.com",
     "sheetConfirmedDeletedAt": "2026-11-26T19:31:48.378Z"
-  },
-  {
-    "id": "member-1788458537589",
-    "firstName": "John",
-    "deletedAt": "2026-11-28T18:06:33.885Z",
-    "deletedBy": "google_sheets_sync",
-    "sheetConfirmedDeletedAt": "2026-11-28T18:06:33.926Z"
-  },
-  {
-    "id": "CLAN-000363",
-    "firstName": "John",
-    "deletedAt": "2026-11-28T18:06:33.908Z",
-    "deletedBy": "google_sheets_sync",
-    "sheetConfirmedDeletedAt": "2026-11-28T18:06:33.926Z"
   }
 ]

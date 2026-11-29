@@ -89,6 +89,8 @@ const submissionsJsonPath = path.resolve(process.cwd(), "server/data/submissions
 const logsJsonPath = path.resolve(process.cwd(), "server/data/logs.json");
 const deletedIdsJsonPath = path.resolve(process.cwd(), "server/data/deleted_ids.json");
 const rootDeletedIdsJsonPath = path.resolve(process.cwd(), "data/deleted_ids.json");
+const contactsJsonPath = path.resolve(process.cwd(), "server/data/contacts.json");
+const rootContactsJsonPath = path.resolve(process.cwd(), "data/contacts.json");
 
 const clanDataJsonPath = path.resolve(process.cwd(), "siara-maina-clan-data.json");
 const rootMembersJsonPath = path.resolve(process.cwd(), "data/members.json");
@@ -347,6 +349,20 @@ export interface ActivityLogEntry {
   targetId?: string;
   details?: string;
   timestamp: string;
+}
+
+export interface ContactInquiry {
+  id: string;
+  name: string;
+  email: string;
+  subject: string;
+  message: string;
+  recipientEmail: string;
+  status: "unread" | "read" | "replied";
+  emailDispatched: boolean;
+  emailDispatchChannel?: string;
+  createdAt: string;
+  updatedAt?: string;
 }
 
 const SHEET_ALIAS_KEYS_TO_STRIP = new Set([
@@ -1894,14 +1910,16 @@ export const dbEngine = {
       try {
         await fsRestSetDoc(FS_PROJECT_ID, FS_DATABASE_ID, "users", cleanProfile.uid, sanitizeForFirestore(cleanFirestoreDoc), idToken, true);
 
-        // Clean up any existing duplicate legacy documents in Firestore with the same email
+        // Clean up any existing duplicate legacy documents in Firestore with the same email (only succeeds when caller has admin list access)
         if (cleanEmail && !cleanProfile.uid.startsWith("user-")) {
-          const matches = await fsRestQueryEq(FS_PROJECT_ID, FS_DATABASE_ID, "users", "email", cleanEmail, idToken);
-          for (const d of matches) {
-            if (d.id !== cleanProfile.uid && d.id.startsWith("user-")) {
-              await fsRestDeleteDoc(FS_PROJECT_ID, FS_DATABASE_ID, "users", d.id, idToken);
+          try {
+            const matches = await fsRestQueryEq(FS_PROJECT_ID, FS_DATABASE_ID, "users", "email", cleanEmail, idToken);
+            for (const d of matches) {
+              if (d.id !== cleanProfile.uid && d.id.startsWith("user-")) {
+                await fsRestDeleteDoc(FS_PROJECT_ID, FS_DATABASE_ID, "users", d.id, idToken);
+              }
             }
-          }
+          } catch {}
         }
       } catch (err) {
         handleServerFirestoreError(err, "upsertUser");
@@ -1938,7 +1956,7 @@ export const dbEngine = {
             uid: targetUid,
             role,
             approved,
-            active: current.active !== false,
+            active: approved ? true : (current.active !== false),
             pendingRoleAssignment: false,
             updatedAt: nowIso,
             updatedBy: adminEmail,
@@ -1956,6 +1974,7 @@ export const dbEngine = {
       if (idx >= 0) {
         list[idx].role = role;
         list[idx].approved = approved;
+        if (approved) list[idx].active = true;
         list[idx].pendingRoleAssignment = false;
         list[idx].updatedAt = nowIso;
         list[idx].updatedBy = adminEmail;
@@ -2123,5 +2142,59 @@ export const dbEngine = {
       projectId: firebaseAppletConfig.projectId,
       timestamp: new Date().toISOString(),
     };
+  },
+
+  // Persistent Contact & Enquiry Inbox
+  getContacts: async (): Promise<ContactInquiry[]> => {
+    const serverList = readJsonFile(contactsJsonPath);
+    const rootList = readJsonFile(rootContactsJsonPath);
+    const map = new Map<string, ContactInquiry>();
+    [...(Array.isArray(rootList) ? rootList : []), ...(Array.isArray(serverList) ? serverList : [])].forEach((c: any) => {
+      if (c && c.id) {
+        map.set(String(c.id), c as ContactInquiry);
+      }
+    });
+    const merged = Array.from(map.values()).sort((a, b) =>
+      String(b.createdAt || "").localeCompare(String(a.createdAt || ""))
+    );
+    return merged;
+  },
+
+  addContact: async (entry: ContactInquiry): Promise<ContactInquiry> => {
+    const list = await dbEngine.getContacts();
+    const filtered = list.filter((c) => c.id !== entry.id);
+    filtered.unshift(entry);
+    if (filtered.length > 1000) {
+      filtered.length = 1000;
+    }
+    writeJsonFile(contactsJsonPath, filtered);
+    writeJsonFile(rootContactsJsonPath, filtered);
+    return entry;
+  },
+
+  updateContactStatus: async (
+    id: string,
+    status: "unread" | "read" | "replied"
+  ): Promise<ContactInquiry | null> => {
+    const list = await dbEngine.getContacts();
+    const idx = list.findIndex((c) => c.id === id);
+    if (idx < 0) return null;
+    list[idx] = {
+      ...list[idx],
+      status,
+      updatedAt: new Date().toISOString(),
+    };
+    writeJsonFile(contactsJsonPath, list);
+    writeJsonFile(rootContactsJsonPath, list);
+    return list[idx];
+  },
+
+  deleteContact: async (id: string): Promise<boolean> => {
+    const list = await dbEngine.getContacts();
+    const filtered = list.filter((c) => c.id !== id);
+    if (filtered.length === list.length) return false;
+    writeJsonFile(contactsJsonPath, filtered);
+    writeJsonFile(rootContactsJsonPath, filtered);
+    return true;
   },
 };

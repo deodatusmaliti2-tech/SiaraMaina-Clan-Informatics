@@ -392,15 +392,17 @@ export default function SecurityLogsView({ currentUser }) {
                 type="button"
                 onClick={() => setSelectedLog(null)}
                 style={{
-                  background: 'none',
-                  border: 'none',
-                  fontSize: '1.2rem',
+                  background: '#fef2f2',
+                  border: '1.5px solid #fca5a5',
+                  borderRadius: '7px',
+                  padding: '6px 14px',
+                  fontSize: '0.78rem',
                   cursor: 'pointer',
-                  fontWeight: 'bold',
-                  color: '#64746a'
+                  fontWeight: '800',
+                  color: '#b91c1c'
                 }}
               >
-                ✕
+                Close
               </button>
             </div>
 

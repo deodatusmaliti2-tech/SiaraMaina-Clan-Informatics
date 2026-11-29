@@ -2766,6 +2766,264 @@ apiRouter.delete("/db/spreadsheet", async (req: Request, res: Response) => {
   }
 });
 
+// 8a. Contact & Enquiry Messaging (Routes to Official Admin Emails + Persistent Admin Inbox)
+const OFFICIAL_ADMIN_EMAILS = ["deodatusmaliti2@gmail.com", "deodatusmaliti@yahoo.co.uk"] as const;
+const CONTACT_RATE_LIMIT_WINDOW_MS = 15 * 60 * 1000;
+const CONTACT_RATE_LIMIT_MAX = 10;
+const contactRateLimitMap = new Map<string, number[]>();
+
+function escapeHtmlText(value: string): string {
+  return String(value || "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function isSimpleValidEmail(email: string): boolean {
+  if (!email || email.length < 3 || email.length > 254) return false;
+  if (/[\r\n]/.test(email)) return false;
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
+}
+
+apiRouter.post("/contact", async (req: Request, res: Response) => {
+  try {
+    const clientIp = String(req.ip || req.socket?.remoteAddress || "unknown");
+    const nowMs = Date.now();
+    const recent = (contactRateLimitMap.get(clientIp) || []).filter(
+      (ts) => nowMs - ts < CONTACT_RATE_LIMIT_WINDOW_MS
+    );
+    if (recent.length >= CONTACT_RATE_LIMIT_MAX) {
+      return res.status(429).json({
+        success: false,
+        error: "Too many enquiries submitted recently. Please wait a few minutes before sending another message.",
+      });
+    }
+    recent.push(nowMs);
+    contactRateLimitMap.set(clientIp, recent);
+
+    const body = req.body;
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      return res.status(400).json({ success: false, error: "Invalid request payload." });
+    }
+
+    const rawName = body.name;
+    const rawEmail = body.email;
+    const rawSubject = body.subject;
+    const rawMessage = body.message;
+    const rawRecipient = body.recipientEmail;
+
+    if (typeof rawName !== "string" || typeof rawEmail !== "string" || typeof rawMessage !== "string") {
+      return res.status(400).json({ success: false, error: "Name, email, and message must be valid text." });
+    }
+    if (rawSubject !== undefined && typeof rawSubject !== "string") {
+      return res.status(400).json({ success: false, error: "Subject must be valid text." });
+    }
+    if (rawRecipient !== undefined && typeof rawRecipient !== "string") {
+      return res.status(400).json({ success: false, error: "Recipient email selection is invalid." });
+    }
+
+    const name = rawName.replace(/[\r\n]+/g, " ").trim();
+    const email = rawEmail.trim().toLowerCase();
+    const subject = (rawSubject ? rawSubject.replace(/[\r\n]+/g, " ").trim() : "") || "SiaraMaina Clan Portal Enquiry";
+    const message = rawMessage.trim();
+    const recipientChoice = String(rawRecipient || "deodatusmaliti2@gmail.com").trim().toLowerCase();
+
+    if (!name || name.length > 120) {
+      return res.status(400).json({ success: false, error: "Please provide your name (max 120 characters)." });
+    }
+    if (!isSimpleValidEmail(email)) {
+      return res.status(400).json({ success: false, error: "Please enter a valid email address." });
+    }
+    if (subject.length > 200) {
+      return res.status(400).json({ success: false, error: "Subject must be 200 characters or fewer." });
+    }
+    if (message.length < 2 || message.length > 4000) {
+      return res.status(400).json({ success: false, error: "Please enter a message between 2 and 4000 characters." });
+    }
+
+    let targetRecipients: string[];
+    if (recipientChoice === "both") {
+      targetRecipients = [...OFFICIAL_ADMIN_EMAILS];
+    } else if (recipientChoice === "deodatusmaliti@yahoo.co.uk") {
+      targetRecipients = ["deodatusmaliti@yahoo.co.uk"];
+    } else {
+      targetRecipients = ["deodatusmaliti2@gmail.com"];
+    }
+
+    const recipientLabel = targetRecipients.join(", ");
+    const inquiryId = "inq-" + Date.now() + "-" + crypto.randomBytes(3).toString("hex");
+    const createdAt = new Date().toISOString();
+
+    let emailDispatched = false;
+    let emailDispatchChannel = "portal_inbox";
+
+    const resendKey = String(process.env.RESEND_API_KEY || "").trim();
+    if (resendKey) {
+      try {
+        const fromAddress = String(process.env.CONTACT_FROM_EMAIL || "").trim() || "SiaraMaina Clan Portal <onboarding@resend.dev>";
+        const htmlBody = [
+          `<div style="font-family:Georgia,serif;max-width:640px;margin:0 auto;padding:24px;border:1px solid #d7e3d9;border-radius:10px;background:#fcfdfb;">`,
+          `<p style="font-size:12px;letter-spacing:0.08em;text-transform:uppercase;color:#7a5e22;margin:0 0 6px;">SiaraMaina Clan Informatics · Contact Enquiry</p>`,
+          `<h2 style="margin:0 0 16px;color:#103d2b;">${escapeHtmlText(subject)}</h2>`,
+          `<p style="margin:4px 0;color:#2c3a32;"><strong>From:</strong> ${escapeHtmlText(name)} &lt;${escapeHtmlText(email)}&gt;</p>`,
+          `<p style="margin:4px 0 16px;color:#2c3a32;"><strong>To Official Admin:</strong> ${escapeHtmlText(recipientLabel)}</p>`,
+          `<div style="padding:16px;background:#ffffff;border:1px solid #d7e3d9;border-radius:8px;white-space:pre-wrap;line-height:1.6;color:#102218;">${escapeHtmlText(message)}</div>`,
+          `<p style="margin:16px 0 0;font-size:12px;color:#5b6e61;">Submitted on ${escapeHtmlText(createdAt)}. Reply directly to this email to answer ${escapeHtmlText(name)}.</p>`,
+          `</div>`,
+        ].join("");
+
+        const resendRes = await fetch("https://api.resend.com/emails", {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${resendKey}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            from: fromAddress,
+            to: targetRecipients,
+            reply_to: email,
+            subject: `[SiaraMaina Clan Enquiry] ${subject}`,
+            text: `From: ${name} <${email}>\nTo: ${recipientLabel}\nSubject: ${subject}\nSubmitted: ${createdAt}\n\n${message}`,
+            html: htmlBody,
+          }),
+        });
+        if (resendRes.ok) {
+          emailDispatched = true;
+          emailDispatchChannel = "resend_email";
+        } else {
+          const errText = await resendRes.text().catch(() => "");
+          console.warn("[Contact] Resend delivery notice:", resendRes.status, errText);
+        }
+      } catch (mailErr: any) {
+        console.warn("[Contact] Email relay error (saved to portal inbox):", mailErr?.message || mailErr);
+      }
+    }
+
+    const saved = await dbEngine.addContact({
+      id: inquiryId,
+      name,
+      email,
+      subject,
+      message,
+      recipientEmail: recipientLabel,
+      status: "unread",
+      emailDispatched,
+      emailDispatchChannel,
+      createdAt,
+    });
+
+    try {
+      await dbEngine.addAuditLog({
+        id: "log-" + Date.now() + "-" + crypto.randomBytes(2).toString("hex"),
+        eventType: "CONTACT_INQUIRY_RECEIVED",
+        action: `Contact enquiry from ${name} (${email}) addressed to ${recipientLabel}: "${subject}"`,
+        actorEmail: email,
+        targetId: inquiryId,
+        timestamp: createdAt,
+      });
+    } catch {}
+
+    syncManager.broadcast("contact_inquiry", {
+      id: inquiryId,
+      name,
+      email,
+      subject,
+      recipientEmail: recipientLabel,
+      emailDispatched,
+      createdAt,
+    });
+
+    res.json({
+      success: true,
+      id: saved.id,
+      recipientEmail: recipientLabel,
+      emailDispatched,
+      emailDispatchChannel,
+      message: emailDispatched
+        ? `Your message has been delivered to ${recipientLabel} and saved in the Administrator's portal inbox.`
+        : `Your message has been delivered to the Administrator's portal inbox for ${recipientLabel}.`,
+    });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err?.message || "Failed to submit message." });
+  }
+});
+
+async function requireStrictAdmin(req: Request, res: Response, next: express.NextFunction) {
+  const user = await authenticateRequest(req);
+  if (!user) {
+    return res.status(401).json({
+      success: false,
+      error: "UNAUTHORIZED: Administrator sign-in is required.",
+    });
+  }
+  const emailLow = String(user.email || "").toLowerCase().trim();
+  const isOwner = emailLow === "deodatusmaliti2@gmail.com" || emailLow === "deodatusmaliti@yahoo.co.uk";
+  if ((user.active === false || user.approved === false) && !isOwner) {
+    return res.status(403).json({
+      success: false,
+      error: "FORBIDDEN: Your account is not active or approved.",
+    });
+  }
+  const role = String(user.role || "").toLowerCase().trim();
+  if (role !== "admin" && !isOwner) {
+    return res.status(403).json({
+      success: false,
+      error: "FORBIDDEN: Only Administrators are permitted.",
+    });
+  }
+  (req as any).user = user;
+  next();
+}
+
+apiRouter.get("/contact", requireStrictAdmin, async (_req: Request, res: Response) => {
+  try {
+    const contacts = await dbEngine.getContacts();
+    const unreadCount = contacts.filter((c) => c.status === "unread").length;
+    res.json({
+      success: true,
+      count: contacts.length,
+      unreadCount,
+      contacts,
+    });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err?.message || "Failed to load contact enquiries." });
+  }
+});
+
+apiRouter.patch("/contact/:id", requireStrictAdmin, async (req: Request, res: Response) => {
+  try {
+    const id = String(req.params.id || "").trim();
+    const status = String(req.body?.status || "").trim();
+    if (!id || !["unread", "read", "replied"].includes(status)) {
+      return res.status(400).json({ success: false, error: "Valid enquiry ID and status are required." });
+    }
+    const updated = await dbEngine.updateContactStatus(id, status as "unread" | "read" | "replied");
+    if (!updated) {
+      return res.status(404).json({ success: false, error: "Enquiry not found." });
+    }
+    res.json({ success: true, contact: updated });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err?.message || "Failed to update enquiry." });
+  }
+});
+
+apiRouter.delete("/contact/:id", requireStrictAdmin, async (req: Request, res: Response) => {
+  try {
+    const id = String(req.params.id || "").trim();
+    if (!id) {
+      return res.status(400).json({ success: false, error: "Enquiry ID is required." });
+    }
+    const removed = await dbEngine.deleteContact(id);
+    if (!removed) {
+      return res.status(404).json({ success: false, error: "Enquiry not found." });
+    }
+    res.json({ success: true, id });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err?.message || "Failed to delete enquiry." });
+  }
+});
 
 // 8b. Secure Member Photo Proxy for Family Tree Exports (PNG / JPG / SVG / PDF / HTML)
 const ALLOWED_EXPORT_IMAGE_MIME = new Set([
@@ -2972,6 +3230,604 @@ apiRouter.get("/export/image-proxy", async (req: Request, res: Response) => {
     res.send(Buffer.from(arrayBuf));
   } catch (err: any) {
     res.status(400).json({ success: false, error: err?.message || "Could not proxy member photo." });
+  }
+});
+
+// 8b. Database Metrics & Admin-Only Single Google Sheet Backup in Google Drive (No CSV Files)
+const DEFAULT_BACKUP_DRIVE_FOLDER_ID = "1FmpGhvi2xjl8MVILRIHiGC2x6wpXg2a3";
+const backupsDir = path.resolve(process.cwd(), "data", "backups");
+const driveBackupsLogFile = path.join(backupsDir, "drive_backups_log.json");
+
+const BACKUP_SHEET_FIELD_MAP: Record<string, string> = {
+  "Member ID": "id",
+  "First Name": "firstName",
+  "Middle Name": "middleName",
+  "Last Name": "lastName",
+  "Sex": "sex",
+  "Family Clan": "branchType",
+  "Title / Honorific": "honorific",
+  "Date of Birth": "dob",
+  "Historical Age": "birthPeriod",
+  "Place of Birth": "placeOfBirth",
+  "Life Status": "deceased",
+  "Date of Death": "dod",
+  "Age at Death": "deathAge",
+  "Cause of Death": "causeOfDeath",
+  "Father Profile": "fatherId",
+  "Mother Profile": "motherId",
+  "Spouse Profile": "spouseId",
+  "Sibling Profiles": "siblingIds",
+  "Marital Status": "maritalStatus",
+  "Education Level": "education",
+  "Course / Area of Study": "course",
+  "Employment Status": "employment",
+  "Occupation / Profession": "occupation",
+  "Organisation / Employer": "organization",
+  "Religious Affiliation": "religion",
+  "Denomination / Tradition": "denomination",
+  "Telephone": "phone",
+  "WhatsApp": "whatsapp",
+  "Email Address": "email",
+  "Current Location": "location",
+  "Historical Location": "narrative",
+  "Photo": "photo",
+};
+const BACKUP_SHEET_HEADERS = Object.keys(BACKUP_SHEET_FIELD_MAP);
+const BACKUP_BRANCH_LABELS: Record<string, string> = {
+  heritage: "Foundational Ancestry",
+  siara: "Siara Branch",
+  maina: "Maina Branch",
+  maliti: "Maliti Family",
+};
+
+function formatBackupBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1048576) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / 1048576).toFixed(2)} MB`;
+}
+
+function canonicalBackupBranchKey(rawBranch: any): string {
+  const s = String(rawBranch || "").toLowerCase().trim();
+  if (!s) return "";
+  if (s === "maliti" || s.includes("maliti")) return "maliti";
+  if (s === "siara" || s.includes("siara")) return "siara";
+  if (s === "maina" || s.includes("maina")) return "maina";
+  if (s === "heritage" || s.includes("foundational") || s.includes("ancestor")) return "heritage";
+  return s;
+}
+
+function normalizeBackupDate(value: any): string {
+  const str = String(value === undefined || value === null ? "" : value).trim();
+  if (!str) return "";
+  if (/^\d{4}-\d{2}-\d{2}$/.test(str)) return str;
+  if (/^\d{4}$/.test(str)) return `${str}-01-01`;
+  const dmy = str.match(/^(\d{1,2})[\/\-\.](\d{1,2})[\/\-\.](\d{4})$/);
+  if (dmy) {
+    const p1 = parseInt(dmy[1], 10);
+    const p2 = parseInt(dmy[2], 10);
+    const y = dmy[3];
+    if (p1 > 12) return `${y}-${String(p2).padStart(2, "0")}-${String(p1).padStart(2, "0")}`;
+    if (p2 > 12) return `${y}-${String(p1).padStart(2, "0")}-${String(p2).padStart(2, "0")}`;
+    return `${y}-${String(p2).padStart(2, "0")}-${String(p1).padStart(2, "0")}`;
+  }
+  const ymd = str.match(/^(\d{4})[\/\-\.](\d{1,2})[\/\-\.](\d{1,2})$/);
+  if (ymd) {
+    return `${ymd[1]}-${String(ymd[2]).padStart(2, "0")}-${String(ymd[3]).padStart(2, "0")}`;
+  }
+  if (/^\d{4}-\d{2}-\d{2}T/.test(str)) {
+    const parsed = new Date(str);
+    if (!isNaN(parsed.getTime()) && parsed.getUTCFullYear() > 1700 && parsed.getUTCFullYear() < 2100) {
+      return new Date(parsed.getTime() + 12 * 3600 * 1000).toISOString().slice(0, 10);
+    }
+  }
+  return str;
+}
+
+function formatBackupMemberName(m: any): string {
+  if (!m) return "";
+  return [m.firstName, m.middleName, m.lastName]
+    .map((v) => String(v || "").trim())
+    .filter(Boolean)
+    .join(" ");
+}
+
+function buildAllMembersSheetGrid(members: any[]): { headers: string[]; rows: string[][]; sortedCount: number } {
+  const clean = (Array.isArray(members) ? members : [])
+    .filter((r) => r && !r.deleted && r.active !== false)
+    .slice()
+    .sort((a, b) => {
+      const numA = String(a.clanMemberNumber || "").trim();
+      const numB = String(b.clanMemberNumber || "").trim();
+      if (numA && numB && numA !== numB) {
+        return numA.localeCompare(numB, undefined, { numeric: true });
+      }
+      return formatBackupMemberName(a).localeCompare(formatBackupMemberName(b));
+    });
+
+  const byId = new Map<string, any>();
+  for (const m of clean) {
+    const id = String(m.id || m.recordId || "").trim();
+    if (id) byId.set(id, m);
+  }
+
+  const formatRel = (memberId: any): string => {
+    const rawId = String(memberId || "").trim();
+    if (!rawId) return "";
+    const linked = byId.get(rawId);
+    if (!linked) return rawId;
+    const nm = formatBackupMemberName(linked);
+    const linkedId = String(linked.id || linked.recordId || rawId).trim();
+    return nm ? `${nm} [${linkedId}]` : linkedId;
+  };
+
+  const formatSibs = (sibIds: any): string => {
+    const arr = Array.isArray(sibIds) ? sibIds : [];
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const item of arr) {
+      const id = String(item || "").trim();
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      const formatted = formatRel(id);
+      if (formatted) out.push(formatted);
+    }
+    return out.join("; ");
+  };
+
+  const rows: string[][] = clean.map((record) =>
+    BACKUP_SHEET_HEADERS.map((header) => {
+      const field = BACKUP_SHEET_FIELD_MAP[header];
+      let value: any = record[field];
+      if (field === "id") {
+        value = record.id || record.recordId || "";
+      } else if (field === "branchType") {
+        const bKey = canonicalBackupBranchKey(value);
+        value = BACKUP_BRANCH_LABELS[bKey] || value || "";
+      } else if (field === "deceased") {
+        value = record.deceased ? "Deceased" : "Living";
+      } else if (field === "fatherId" || field === "motherId" || field === "spouseId") {
+        value = formatRel(value);
+      } else if (field === "siblingIds") {
+        value = formatSibs(value);
+      } else if (field === "dob" || field === "dod") {
+        value = normalizeBackupDate(value);
+      }
+      return value === undefined || value === null ? "" : String(value);
+    })
+  );
+
+  return { headers: BACKUP_SHEET_HEADERS, rows, sortedCount: clean.length };
+}
+
+function readDriveBackupsLog(): Record<string, any> {
+  try {
+    if (fs.existsSync(driveBackupsLogFile)) {
+      const parsed = JSON.parse(fs.readFileSync(driveBackupsLogFile, "utf-8"));
+      return parsed && typeof parsed === "object" ? parsed : {};
+    }
+  } catch {}
+  return {};
+}
+
+function writeDriveBackupsLog(logMap: Record<string, any>) {
+  try {
+    fs.mkdirSync(backupsDir, { recursive: true });
+    const entries = Object.entries(logMap);
+    if (entries.length > 200) {
+      entries.sort((a, b) => String(b[1]?.createdAt || "").localeCompare(String(a[1]?.createdAt || "")));
+      logMap = Object.fromEntries(entries.slice(0, 200));
+    }
+    fs.writeFileSync(driveBackupsLogFile, JSON.stringify(logMap, null, 2), "utf-8");
+  } catch {}
+}
+
+function computeLocalDatabaseFootprintBytes(): number {
+  const candidateFiles = [
+    path.resolve(process.cwd(), "data", "members.json"),
+    path.resolve(process.cwd(), "data", "records.json"),
+    path.resolve(process.cwd(), "data", "users.json"),
+    path.resolve(process.cwd(), "data", "cloud_database.json"),
+  ];
+  let total = 0;
+  for (const filePath of candidateFiles) {
+    try {
+      if (fs.existsSync(filePath)) {
+        total += fs.statSync(filePath).size;
+      }
+    } catch {}
+  }
+  return total;
+}
+
+apiRouter.get("/metrics", async (_req: Request, res: Response) => {
+  try {
+    const stats = await dbEngine.getStats();
+    const baseMetrics = metricsEngine.getMetrics();
+    const dbBytes = computeLocalDatabaseFootprintBytes();
+    res.json({
+      ...baseMetrics,
+      storage: {
+        databaseSizeBytes: dbBytes,
+        databaseSizeFormatted: formatBackupBytes(dbBytes),
+        maxStorageCapacity: "1,000 GB",
+        totalRecords: stats.totalRecords || 0,
+        totalUsers: stats.totalUsers || 0,
+      },
+      stats,
+    });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err?.message || "Failed to load database metrics." });
+  }
+});
+
+let activeSheetBackupPromise: Promise<any> | null = null;
+const completedBackupsByRequestId = new Map<string, { expiresAt: number; payload: any }>();
+let lastCompletedSheetBackup: { timestamp: number; folderId: string; memberCount: number; payload: any } | null = null;
+
+apiRouter.post("/db/backup", requireStrictAdmin, async (req: Request, res: Response) => {
+  try {
+    const actor = (req as any).user;
+    const requestId = String(req.body?.requestId || "").trim().slice(0, 120);
+
+    // 1. Idempotency check by requestId
+    if (requestId) {
+      const cached = completedBackupsByRequestId.get(requestId);
+      if (cached && cached.expiresAt > Date.now()) {
+        return res.json({ ...cached.payload, deduplicated: true });
+      }
+    }
+
+    // 2. Join any currently in-flight backup execution instead of creating a second copy
+    if (activeSheetBackupPromise) {
+      const sharedPayload = await activeSheetBackupPromise;
+      return res.json({ ...sharedPayload, deduplicated: true });
+    }
+
+    let activeMembers = await dbEngine.getMembers(false);
+    if ((!Array.isArray(activeMembers) || activeMembers.length === 0) && Array.isArray(req.body?.records) && req.body.records.length > 0) {
+      activeMembers = req.body.records.slice(0, 10000);
+    }
+
+    const { headers, rows, sortedCount } = buildAllMembersSheetGrid(activeMembers);
+
+    // Resolve configured Google Drive Folder ID & Apps Script Web App URL safely
+    let sheetCfg: any = {};
+    try {
+      if (fs.existsSync(spreadsheetConfigFile)) {
+        sheetCfg = JSON.parse(fs.readFileSync(spreadsheetConfigFile, "utf-8")) || {};
+      }
+    } catch {}
+
+    const requestedFolderId = String(req.body?.folderId || "").trim();
+    const configuredFolderId = String(sheetCfg.driveFolderId || sheetCfg.folderId || "").trim();
+    const folderId = /^[a-zA-Z0-9_-]{10,120}$/.test(requestedFolderId)
+      ? requestedFolderId
+      : (/^[a-zA-Z0-9_-]{10,120}$/.test(configuredFolderId) ? configuredFolderId : DEFAULT_BACKUP_DRIVE_FOLDER_ID);
+    const driveFolderUrl = `https://drive.google.com/drive/folders/${folderId}`;
+
+    // 3. Prevent accidental double-click / auto-run + manual-button duplicate within 20 seconds
+    if (
+      lastCompletedSheetBackup &&
+      Date.now() - lastCompletedSheetBackup.timestamp < 20_000 &&
+      lastCompletedSheetBackup.folderId === folderId &&
+      lastCompletedSheetBackup.memberCount === sortedCount &&
+      lastCompletedSheetBackup.payload?.sheetSaved
+    ) {
+      return res.json({ ...lastCompletedSheetBackup.payload, deduplicated: true });
+    }
+
+    const requestedWebApp = String(req.body?.webAppUrl || "").trim();
+    const configuredWebApp = String(sheetCfg.webAppUrl || "").trim();
+    const targetWebAppUrl = /^https:\/\/script\.google\.com\/macros\/s\/[a-zA-Z0-9_-]+\/exec$/i.test(requestedWebApp)
+      ? requestedWebApp
+      : (/^https:\/\/script\.google\.com\/macros\/s\/[a-zA-Z0-9_-]+\/exec$/i.test(configuredWebApp)
+        ? configuredWebApp
+        : DEFAULT_SHEETS_WEB_APP_URL);
+
+    activeSheetBackupPromise = (async () => {
+      const createdAt = new Date().toISOString();
+      const readableStamp = createdAt.slice(0, 19).replace("T", " ").replace(/:/g, "-");
+      const sheetTitle = `ZZ - SiaraMaina Clan Backup - ${readableStamp}`;
+
+      let sheetSaved = false;
+      let driveFileId = "";
+      let driveViewUrl = "";
+      let driveError: string | null = null;
+      let needsScriptUpdate = false;
+      let needsDriveAuth = false;
+
+      try {
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 60_000);
+        let resp: globalThis.Response;
+        try {
+          resp = await fetch(targetWebAppUrl, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              action: "createBackupSheet",
+              requestId: requestId || undefined,
+              folderId,
+              title: sheetTitle,
+              headers,
+              rows,
+            }),
+            redirect: "follow",
+            signal: controller.signal,
+          });
+        } finally {
+          clearTimeout(timeout);
+        }
+
+        const rawText = await resp.text();
+        let parsed: any = null;
+        try {
+          parsed = JSON.parse(rawText);
+        } catch {}
+
+        const returnedUrl = String(parsed?.viewUrl || parsed?.url || parsed?.spreadsheetUrl || "").trim();
+        const returnedId = String(parsed?.fileId || parsed?.spreadsheetId || "").trim();
+        const createdGoogleSheet = Boolean(
+          parsed &&
+          returnedId &&
+          (parsed.backupType === "google_sheet" || returnedUrl.includes("docs.google.com/spreadsheets/d/"))
+        );
+
+        if (createdGoogleSheet) {
+          sheetSaved = true;
+          driveFileId = returnedId;
+          driveViewUrl = returnedUrl || `https://docs.google.com/spreadsheets/d/${driveFileId}/edit`;
+        } else {
+          needsDriveAuth =
+            rawText.includes("DriveApp") ||
+            rawText.includes("SpreadsheetApp") ||
+            rawText.includes("accounts.google.com") ||
+            Boolean(parsed?.error && String(parsed.error).toLowerCase().includes("permission"));
+
+          if (parsed && parsed.result === "success" && !returnedId) {
+            needsScriptUpdate = true;
+            driveError = "Deployed Apps Script does not include createBackupSheet (v4.2) yet.";
+          } else {
+            driveError =
+              parsed?.error ||
+              parsed?.message ||
+              (needsDriveAuth
+                ? "Google Apps Script Spreadsheet/Drive authorization is required."
+                : `Apps Script returned status ${resp.status}.`);
+          }
+        }
+      } catch (uploadErr: any) {
+        driveError = uploadErr?.message || "Could not reach Google Apps Script endpoint.";
+      }
+
+      if (sheetSaved) {
+        const logMap = readDriveBackupsLog();
+        logMap[driveFileId] = {
+          id: driveFileId,
+          filename: sheetTitle,
+          title: sheetTitle,
+          format: "Google Sheet",
+          memberCount: sortedCount,
+          driveSaved: true,
+          sheetSaved: true,
+          driveFileId,
+          driveViewUrl,
+          driveFolderId: folderId,
+          driveFolderUrl,
+          createdAt,
+          createdBy: actor?.email || "admin",
+        };
+        writeDriveBackupsLog(logMap);
+
+        try {
+          await dbEngine.addAuditLog({
+            id: "log-" + Date.now() + "-" + crypto.randomBytes(2).toString("hex"),
+            eventType: "DATABASE_GOOGLE_SHEET_BACKUP",
+            action: `${actor?.email || "Admin"} saved Google Sheet backup "${sheetTitle}" (${sortedCount} members) in Google Drive (${driveFileId}).`,
+            actorEmail: actor?.email || "admin",
+            targetId: driveFileId,
+            timestamp: createdAt,
+          });
+        } catch {}
+
+        syncManager.broadcast("backup_created", {
+          filename: sheetTitle,
+          title: sheetTitle,
+          format: "Google Sheet",
+          memberCount: sortedCount,
+          driveSaved: true,
+          sheetSaved: true,
+          driveFileId,
+          driveViewUrl,
+          driveFolderId: folderId,
+          driveFolderUrl,
+          createdAt,
+        });
+      }
+
+      const responsePayload = {
+        success: true,
+        sheetSaved,
+        driveSaved: sheetSaved,
+        needsScriptUpdate,
+        needsDriveAuth,
+        filename: sheetTitle,
+        title: sheetTitle,
+        format: "Google Sheet",
+        memberCount: sortedCount,
+        driveFileId,
+        driveViewUrl,
+        driveFolderId: folderId,
+        driveFolderUrl,
+        driveError,
+        sheetData: sheetSaved ? undefined : { headers, rows },
+        createdAt,
+      };
+
+      if (sheetSaved) {
+        lastCompletedSheetBackup = {
+          timestamp: Date.now(),
+          folderId,
+          memberCount: sortedCount,
+          payload: responsePayload,
+        };
+        if (requestId) {
+          completedBackupsByRequestId.set(requestId, {
+            expiresAt: Date.now() + 120_000,
+            payload: responsePayload,
+          });
+        }
+      }
+
+      return responsePayload;
+    })();
+
+    try {
+      const payload = await activeSheetBackupPromise;
+      res.json(payload);
+    } finally {
+      activeSheetBackupPromise = null;
+    }
+  } catch (err: any) {
+    console.error("[/api/db/backup] Error:", err);
+    res.status(500).json({ success: false, error: err?.message || "Failed to create Google Sheet database backup." });
+  }
+});
+
+apiRouter.post("/db/backup/record-sheet", requireStrictAdmin, async (req: Request, res: Response) => {
+  try {
+    const actor = (req as any).user;
+    const driveFileId = String(req.body?.fileId || "").trim();
+    const title = String(req.body?.title || "").trim();
+    const folderId = String(req.body?.folderId || DEFAULT_BACKUP_DRIVE_FOLDER_ID).trim();
+    const memberCount = Number(req.body?.memberCount || 0) || 0;
+    const rawViewUrl = String(req.body?.viewUrl || "").trim();
+
+    if (!/^[a-zA-Z0-9_-]{10,120}$/.test(driveFileId)) {
+      return res.status(400).json({ success: false, error: "Invalid Google Sheet file ID." });
+    }
+    if (!title || title.length > 200) {
+      return res.status(400).json({ success: false, error: "Invalid backup sheet title." });
+    }
+    const safeFolderId = /^[a-zA-Z0-9_-]{10,120}$/.test(folderId) ? folderId : DEFAULT_BACKUP_DRIVE_FOLDER_ID;
+    const driveFolderUrl = `https://drive.google.com/drive/folders/${safeFolderId}`;
+    const driveViewUrl = /^https:\/\/(docs|drive)\.google\.com\//i.test(rawViewUrl)
+      ? rawViewUrl
+      : `https://docs.google.com/spreadsheets/d/${driveFileId}/edit`;
+    const createdAt = new Date().toISOString();
+
+    const logMap = readDriveBackupsLog();
+    logMap[driveFileId] = {
+      id: driveFileId,
+      filename: title,
+      title,
+      format: "Google Sheet",
+      memberCount,
+      driveSaved: true,
+      sheetSaved: true,
+      driveFileId,
+      driveViewUrl,
+      driveFolderId: safeFolderId,
+      driveFolderUrl,
+      createdAt,
+      createdBy: actor?.email || "admin",
+    };
+    writeDriveBackupsLog(logMap);
+
+    try {
+      await dbEngine.addAuditLog({
+        id: "log-" + Date.now() + "-" + crypto.randomBytes(2).toString("hex"),
+        eventType: "DATABASE_GOOGLE_SHEET_BACKUP",
+        action: `${actor?.email || "Admin"} saved Google Sheet backup "${title}" (${memberCount} members) in Google Drive (${driveFileId}).`,
+        actorEmail: actor?.email || "admin",
+        targetId: driveFileId,
+        timestamp: createdAt,
+      });
+    } catch {}
+
+    syncManager.broadcast("backup_created", {
+      filename: title,
+      title,
+      format: "Google Sheet",
+      memberCount,
+      driveSaved: true,
+      sheetSaved: true,
+      driveFileId,
+      driveViewUrl,
+      driveFolderId: safeFolderId,
+      driveFolderUrl,
+      createdAt,
+    });
+
+    res.json({
+      success: true,
+      sheetSaved: true,
+      driveSaved: true,
+      filename: title,
+      title,
+      format: "Google Sheet",
+      memberCount,
+      driveFileId,
+      driveViewUrl,
+      driveFolderId: safeFolderId,
+      driveFolderUrl,
+      createdAt,
+    });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err?.message || "Failed to record Google Sheet backup." });
+  }
+});
+
+apiRouter.get("/db/backups", requireStrictAdmin, async (_req: Request, res: Response) => {
+  try {
+    const driveLog = readDriveBackupsLog();
+    const sheetBackups = Object.values(driveLog)
+      .filter((entry: any) => entry && (entry.format === "Google Sheet" || entry.sheetSaved) && entry.driveFileId)
+      .map((entry: any) => ({
+        filename: entry.title || entry.filename,
+        title: entry.title || entry.filename,
+        format: "Google Sheet",
+        createdAt: entry.createdAt,
+        memberCount: entry.memberCount ?? null,
+        driveSaved: true,
+        sheetSaved: true,
+        driveFileId: entry.driveFileId,
+        driveViewUrl: entry.driveViewUrl || `https://docs.google.com/spreadsheets/d/${entry.driveFileId}/edit`,
+        driveFolderId: entry.driveFolderId || DEFAULT_BACKUP_DRIVE_FOLDER_ID,
+        driveFolderUrl: entry.driveFolderUrl || `https://drive.google.com/drive/folders/${DEFAULT_BACKUP_DRIVE_FOLDER_ID}`,
+      }))
+      .sort((a: any, b: any) => String(b.createdAt || "").localeCompare(String(a.createdAt || "")));
+
+    res.json({
+      success: true,
+      count: sheetBackups.length,
+      driveFolderId: DEFAULT_BACKUP_DRIVE_FOLDER_ID,
+      driveFolderUrl: `https://drive.google.com/drive/folders/${DEFAULT_BACKUP_DRIVE_FOLDER_ID}`,
+      backups: sheetBackups,
+    });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err?.message || "Failed to list Google Sheet backups." });
+  }
+});
+
+apiRouter.get("/db/backups/:filename", requireStrictAdmin, async (req: Request, res: Response) => {
+  try {
+    const rawName = String(req.params.filename || "").trim();
+    const safeName = path.basename(rawName);
+    if (!safeName || safeName === "drive_backups_log.json" || !/^[a-zA-Z0-9._-]+\.json$/i.test(safeName)) {
+      return res.status(400).json({ success: false, error: "Invalid snapshot filename." });
+    }
+    const resolved = path.resolve(backupsDir, safeName);
+    if (!resolved.startsWith(backupsDir + path.sep) || !fs.existsSync(resolved)) {
+      return res.status(404).json({ success: false, error: "Backup file not found." });
+    }
+    res.setHeader("Content-Type", "application/json; charset=utf-8");
+    res.setHeader("Content-Disposition", `attachment; filename="${safeName}"`);
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.sendFile(resolved);
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err?.message || "Failed to download backup file." });
   }
 });
 

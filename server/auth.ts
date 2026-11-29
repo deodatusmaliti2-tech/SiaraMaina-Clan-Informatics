@@ -112,7 +112,7 @@ export async function firebaseAuthSignIn(email: string, pass: string) {
         displayName,
         role: isOwner ? "admin" : "viewer",
         approved: isOwner, // Only the trusted owner is auto-approved
-        active: isOwner,
+        active: true,
         createdAt: new Date().toISOString(),
         lastLoginAt: new Date().toISOString(),
       };

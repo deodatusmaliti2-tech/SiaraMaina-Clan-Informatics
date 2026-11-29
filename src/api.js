@@ -26,31 +26,48 @@ async function adminHeaders() {
   return { Authorization: `Bearer ${await user.getIdToken()}` };
 }
 
-export async function submitContact(name, email, message) {
-  const res = await fetch(`${API_BASE}/api/contact`, {
+function resolveUrl(path) {
+  if (typeof window !== 'undefined' && typeof window.getBackendApiUrl === 'function') {
+    return window.getBackendApiUrl(path);
+  }
+  return `${API_BASE}${path}`;
+}
+
+export async function submitContact(name, email, message, subject = '', recipientEmail = 'deodatusmaliti2@gmail.com') {
+  const res = await fetch(resolveUrl('/api/contact'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ name, email, message }),
+    body: JSON.stringify({ name, email, message, subject, recipientEmail }),
   });
   return res.json();
 }
 
 export async function getContacts() {
-  const res = await fetch(`${API_BASE}/api/contact`, { headers: await adminHeaders() });
+  const res = await fetch(resolveUrl('/api/contact'), { headers: await adminHeaders() });
   return res.json();
 }
 
-export async function subscribeNewsletter(email) {
-  const res = await fetch(`${API_BASE}/api/newsletter`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ email }),
+export async function updateContactStatus(id, status) {
+  const authHdr = await adminHeaders();
+  const res = await fetch(resolveUrl(`/api/contact/${encodeURIComponent(id)}`), {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json', ...authHdr },
+    body: JSON.stringify({ status }),
+  });
+  return res.json();
+}
+
+export async function deleteContactInquiry(id) {
+  const authHdr = await adminHeaders();
+  const res = await fetch(resolveUrl(`/api/contact/${encodeURIComponent(id)}`), {
+    method: 'DELETE',
+    headers: authHdr,
   });
   return res.json();
 }
 
 export async function getStats() {
-  const res = await fetch(`${API_BASE}/api/stats`, { headers: await adminHeaders() });
+  const res = await fetch(resolveUrl('/api/stats'), { headers: await adminHeaders() });
   return res.json();
 }
 

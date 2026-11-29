@@ -166,7 +166,7 @@ export class BackupDatabaseComponent {
               <div style="font-size:0.75rem; color:#047857; margin-top:2px;">File: <code>${data.filename}</code> • Saved in <code>data/backups/</code></div>
             </div>
           </div>
-          <button type="button" onclick="this.parentElement.parentElement.style.display='none'" style="background:none; border:none; font-size:1.1rem; color:#065f46; cursor:pointer;">×</button>
+          <button type="button" onclick="this.parentElement.parentElement.style.display='none'" style="background:#d1fae5; border:1px solid #34d399; border-radius:6px; padding:4px 10px; font-size:0.74rem; font-weight:800; color:#065f46; cursor:pointer; flex-shrink:0;">Close</button>
         </div>
       `;
       this.renderList();
@@ -186,7 +186,7 @@ export class BackupDatabaseComponent {
               <div style="font-size:0.75rem;">${msg}</div>
             </div>
           </div>
-          <button type="button" onclick="this.parentElement.parentElement.style.display='none'" style="background:none; border:none; font-size:1.1rem; color:#991b1b; cursor:pointer;">×</button>
+          <button type="button" onclick="this.parentElement.parentElement.style.display='none'" style="background:#fee2e2; border:1px solid #f87171; border-radius:6px; padding:4px 10px; font-size:0.74rem; font-weight:800; color:#991b1b; cursor:pointer; flex-shrink:0;">Close</button>
         </div>
       `;
     }

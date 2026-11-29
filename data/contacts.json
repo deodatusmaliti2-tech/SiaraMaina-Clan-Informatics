@@ -1,0 +1,26 @@
+[
+  {
+    "id": "inq-1795949431557-9b6f3b",
+    "name": "Deodatus Maliti",
+    "email": "deodatusmaliti2@gmail.com",
+    "subject": "SiaraMaina Clan Portal Enquiry",
+    "message": "Test",
+    "recipientEmail": "deodatusmaliti2@gmail.com",
+    "status": "unread",
+    "emailDispatched": false,
+    "emailDispatchChannel": "portal_inbox",
+    "createdAt": "2026-11-29T10:50:31.557Z"
+  },
+  {
+    "id": "inq-1795941862463-ec7c4d",
+    "name": "Deodatus Maliti",
+    "email": "deodatusmaliti@yahoo.co.uk",
+    "subject": "Congratulations",
+    "message": "I take this time to congratulate you for the dedicated work on ensuring our ancestral heritage is well preserved!\n\nThank you1\n\nDeodatus Maliti",
+    "recipientEmail": "deodatusmaliti2@gmail.com",
+    "status": "unread",
+    "emailDispatched": false,
+    "emailDispatchChannel": "portal_inbox",
+    "createdAt": "2026-11-29T08:44:22.463Z"
+  }
+]
