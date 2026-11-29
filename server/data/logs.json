@@ -1,19 +1,11 @@
 [
   {
-    "id": "log-1795949431562-ed68",
+    "id": "log-1795976748118-e156",
     "eventType": "CONTACT_INQUIRY_RECEIVED",
-    "action": "Contact enquiry from Deodatus Maliti (deodatusmaliti2@gmail.com) addressed to deodatusmaliti2@gmail.com: \"SiaraMaina Clan Portal Enquiry\"",
-    "actorEmail": "deodatusmaliti2@gmail.com",
-    "targetId": "inq-1795949431557-9b6f3b",
-    "timestamp": "2026-11-29T10:50:31.557Z"
-  },
-  {
-    "id": "log-1795948875249-47b1",
-    "eventType": "DATABASE_GOOGLE_SHEET_BACKUP",
-    "action": "deodatusmaliti2@gmail.com saved Google Sheet backup \"ZZ - SiaraMaina Clan Backup - 2026-11-29 10-41-11\" (181 members) in Google Drive (13phWDBRnVlp1K60zbAsZ5rK-Mk5cTJ3VVe8Pzn2qYR0).",
-    "actorEmail": "deodatusmaliti2@gmail.com",
-    "targetId": "13phWDBRnVlp1K60zbAsZ5rK-Mk5cTJ3VVe8Pzn2qYR0",
-    "timestamp": "2026-11-29T10:41:11.049Z"
+    "action": "Contact enquiry from Deodatus Maliti (dmaliti@researchlinktz.com) addressed to deodatusmaliti2@gmail.com: \"Editorial:\"",
+    "actorEmail": "dmaliti@researchlinktz.com",
+    "targetId": "inq-1795976748117-5bd283",
+    "timestamp": "2026-11-29T18:25:48.118Z"
   },
   {
     "id": "log-1795777552706",
