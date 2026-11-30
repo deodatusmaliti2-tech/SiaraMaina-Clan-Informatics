@@ -146,6 +146,25 @@ app.get("/api/health", async (req, res) => {
 
 app.use("/api", apiRouter);
 
+// Guarantee all unmatched /api/* requests (including POST/PUT/DELETE) return JSON instead of HTML
+app.all("/api/*", (req, res) => {
+  res.status(404).json({ success: false, error: `API route not found: ${req.method} ${req.path}` });
+});
+
+// Guarantee body-parser and middleware errors on /api/* return structured JSON instead of HTML
+app.use((err: any, req: express.Request, res: express.Response, next: express.NextFunction) => {
+  if (!err) return next();
+  if (req.path.startsWith("/api")) {
+    const status = Number(err.status || err.statusCode) || (err.type === "entity.too.large" ? 413 : 500);
+    const message =
+      err.type === "entity.too.large"
+        ? "Request payload too large. Try exporting in smaller batches."
+        : err.message || "Internal server error";
+    return res.status(status).json({ success: false, error: message });
+  }
+  return next(err);
+});
+
 function resolveSpaEntry(): string {
   const possiblePaths = [
     path.join(process.cwd(), "index.html"),

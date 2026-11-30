@@ -57,6 +57,7 @@ if (!quotaExhausted) {
   try {
     firestoreInstance = initializeFirestore(app, {
       experimentalForceLongPolling: true,
+      useFetchStreams: false,
     }, databaseId);
   } catch (e) {
     try {

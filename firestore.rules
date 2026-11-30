@@ -16,7 +16,7 @@ service cloud.firestore {
     }
 
     function isValidId(id) {
-      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_-]+$');
     }
 
     function isSignedIn() {
@@ -24,7 +24,11 @@ service cloud.firestore {
     }
 
     function isVerifiedEmail() {
-      return isSignedIn() && request.auth.token.email_verified == true && request.auth.token.email != null;
+      return isSignedIn()
+        && ('email' in request.auth.token)
+        && request.auth.token.email is string
+        && ('email_verified' in request.auth.token)
+        && request.auth.token.email_verified == true;
     }
 
     function isMasterAdmin() {
@@ -39,19 +43,20 @@ service cloud.firestore {
       return exists(/databases/$(database)/documents/users/$(request.auth.uid));
     }
 
-    function hasRole(role) {
-      return isSignedIn() && (
-        isMasterAdmin() ||
-        (userDocExists() && getUserDoc().role == role && getUserDoc().active != false)
-      );
+    function hasUserRole(u, roles) {
+      return u is map
+        && ('role' in u)
+        && u.role is string
+        && u.role.lower().trim() in roles
+        && (!('active' in u) || u.active != false);
     }
 
     function isAdmin() {
-      return isMasterAdmin() || hasRole('admin');
+      return isMasterAdmin() || (isSignedIn() && userDocExists() && hasUserRole(getUserDoc(), ['admin']));
     }
 
     function isEditorOrAdmin() {
-      return isAdmin() || hasRole('editor');
+      return isMasterAdmin() || (isSignedIn() && userDocExists() && hasUserRole(getUserDoc(), ['admin', 'editor']));
     }
 
     function isOwner(uid) {
@@ -59,11 +64,58 @@ service cloud.firestore {
     }
 
     function isOptString(data, key, maxLen) {
-      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+      return !(key in data) || data[key] == null || (data[key] is string && data[key].size() <= maxLen);
     }
 
     function isOptBool(data, key) {
-      return !(key in data) || (data[key] is bool);
+      return !(key in data) || data[key] == null || (data[key] is bool);
+    }
+
+    function isSoftDeleted(data) {
+      return ('deleted' in data && data.deleted == true)
+        || ('active' in data && data.active == false)
+        || ('status' in data && data.status is string && data.status.lower().trim() == 'deleted');
+    }
+
+    function hasMatchingAuthEmail(val) {
+      return val is string
+        && ('email' in request.auth.token)
+        && request.auth.token.email is string
+        && val.lower().trim() == request.auth.token.email.lower().trim();
+    }
+
+    function isMemberCreator(data) {
+      return isSignedIn() && (
+        ('createdBy' in data && data.createdBy is string && (data.createdBy == request.auth.uid || hasMatchingAuthEmail(data.createdBy)))
+        || ('createdByEmail' in data && hasMatchingAuthEmail(data.createdByEmail))
+        || ('addedBy' in data && hasMatchingAuthEmail(data.addedBy))
+        || ('userId' in data && data.userId is string && data.userId == request.auth.uid)
+      );
+    }
+
+    function isSelfOrBlankUid(data, key) {
+      return !(key in data) || data[key] == null || data[key] == '' || (data[key] is string && data[key] == request.auth.uid);
+    }
+
+    function isSelfOrBlankEmail(data, key) {
+      return !(key in data) || data[key] == null || data[key] == '' || hasMatchingAuthEmail(data[key]);
+    }
+
+    function isSelfOrBlankIdentity(data, key) {
+      return !(key in data) || data[key] == null || data[key] == '' || (data[key] is string && (data[key] == request.auth.uid || hasMatchingAuthEmail(data[key])));
+    }
+
+    function isCreatingOwnMember(data) {
+      return !isSoftDeleted(data)
+        && isMemberCreator(data)
+        && isSelfOrBlankIdentity(data, 'createdBy')
+        && isSelfOrBlankEmail(data, 'createdByEmail')
+        && isSelfOrBlankEmail(data, 'addedBy')
+        && isSelfOrBlankUid(data, 'userId');
+    }
+
+    function creatorFieldsUnchanged() {
+      return !incoming().diff(existing()).affectedKeys().hasAny(['createdBy', 'createdByEmail', 'addedBy', 'userId']);
     }
 
     // 3. Entity Validation Blueprints
@@ -102,45 +154,19 @@ service cloud.firestore {
       return data.keys().hasAll(['firstName'])
         && isOptString(data, 'id', 128)
         && isOptString(data, 'recordId', 128)
-        && isOptString(data, 'clanMemberNumber', 64)
-        && data.firstName is string && data.firstName.size() <= 120
-        && isOptString(data, 'middleName', 120)
-        && isOptString(data, 'lastName', 120)
-        && isOptString(data, 'sex', 32)
-        && isOptString(data, 'branchType', 64)
-        && isOptString(data, 'honorific', 64)
-        && isOptString(data, 'dob', 64)
-        && isOptString(data, 'birthPeriod', 120)
-        && isOptString(data, 'placeOfBirth', 160)
-        && isOptBool(data, 'deceased')
-        && isOptString(data, 'dod', 64)
-        && isOptString(data, 'deathAge', 32)
-        && isOptString(data, 'causeOfDeath', 240)
-        && isOptString(data, 'fatherId', 128)
-        && isOptString(data, 'motherId', 128)
-        && isOptString(data, 'spouseId', 128)
-        && (!( 'siblingIds' in data ) || (
-          data.siblingIds is list && data.siblingIds.size() <= 50 &&
+        && data.firstName is string && data.firstName.size() <= 200
+        && isOptString(data, 'middleName', 200)
+        && isOptString(data, 'lastName', 200)
+        && isOptString(data, 'email', 320)
+        && isOptString(data, 'narrative', 50000)
+        && isOptString(data, 'photo', 1048000)
+        && (!( 'siblingIds' in data ) || data.siblingIds == null || (
+          data.siblingIds is list && data.siblingIds.size() <= 100 &&
           (data.siblingIds.size() == 0 || data.siblingIds[0] is string)
         ))
-        && isOptString(data, 'maritalStatus', 64)
-        && isOptString(data, 'education', 160)
-        && isOptString(data, 'course', 160)
-        && isOptString(data, 'employment', 120)
-        && isOptString(data, 'occupation', 160)
-        && isOptString(data, 'organization', 160)
-        && isOptString(data, 'religion', 120)
-        && isOptString(data, 'denomination', 120)
-        && isOptString(data, 'phone', 64)
-        && isOptString(data, 'whatsapp', 64)
-        && isOptString(data, 'email', 254)
-        && isOptString(data, 'location', 200)
-        && isOptString(data, 'narrative', 20000)
-        && isOptString(data, 'photo', 500000)
+        && isOptBool(data, 'deceased')
         && isOptBool(data, 'active')
-        && isOptBool(data, 'deleted')
-        && isOptString(data, 'createdBy', 254)
-        && isOptString(data, 'lastModifiedBy', 254);
+        && isOptBool(data, 'deleted');
     }
 
     function isValidActivityLog(data) {
@@ -174,6 +200,33 @@ service cloud.firestore {
         && isOptBool(data, 'read');
     }
 
+    function isValidBranch(data) {
+      return data.keys().hasAll(['id', 'name', 'tier', 'color'])
+        && data.keys().hasOnly([
+          'id', 'name', 'parentBranchId', 'tier', 'rootAncestorId', 'color',
+          'originRegion', 'foundingEra', 'description', 'sortOrder',
+          'isCore', 'active', 'createdBy', 'createdByEmail', 'updatedBy',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id) && data.id.size() <= 64
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && isOptString(data, 'parentBranchId', 64)
+        && data.tier in ['foundational', 'primary', 'sub-branch', 'house', 'collateral']
+        && isOptString(data, 'rootAncestorId', 128)
+        && data.color is string && data.color.size() >= 4 && data.color.size() <= 16 && data.color.matches('^#[0-9a-fA-F]{3,8}$')
+        && isOptString(data, 'originRegion', 200)
+        && isOptString(data, 'foundingEra', 80)
+        && isOptString(data, 'description', 2000)
+        && (!('sortOrder' in data) || data.sortOrder == null || (data.sortOrder is number && data.sortOrder >= 0 && data.sortOrder <= 9999))
+        && isOptBool(data, 'isCore')
+        && isOptBool(data, 'active')
+        && isOptString(data, 'createdBy', 128)
+        && isOptString(data, 'createdByEmail', 254)
+        && isOptString(data, 'updatedBy', 254)
+        && isOptString(data, 'createdAt', 64)
+        && isOptString(data, 'updatedAt', 64);
+    }
+
     // 4. Collection Rules
 
     // Users Registry (Strict PII Isolation & Anti-Escalation)
@@ -201,8 +254,8 @@ service cloud.firestore {
             isOwner(userId)
             && incoming().uid == existing().uid
             && incoming().role == existing().role
-            && (!('approved' in incoming()) || incoming().approved == existing().approved)
-            && (!('active' in incoming()) || incoming().active == existing().active)
+            && (!('approved' in incoming()) || ('approved' in existing() && incoming().approved == existing().approved))
+            && (!('active' in incoming()) || ('active' in existing() && incoming().active == existing().active))
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'displayName', 'phone', 'location', 'bio', 'photoURL', 'branch', 'lastLoginAt', 'updatedAt'
             ])
@@ -215,9 +268,23 @@ service cloud.firestore {
     match /members/{memberId} {
       allow get: if isValidId(memberId) && isSignedIn();
       allow list: if isSignedIn();
-      allow create: if isSignedIn() && isValidId(memberId) && isValidClanMember(incoming()) && isEditorOrAdmin();
-      allow update: if isSignedIn() && isValidId(memberId) && isValidClanMember(incoming()) && isEditorOrAdmin();
-      allow delete: if isValidId(memberId) && isAdmin();
+      allow create: if isSignedIn()
+        && isValidId(memberId)
+        && isValidClanMember(incoming())
+        && (isAdmin() || (isEditorOrAdmin() && isCreatingOwnMember(incoming())));
+      allow update: if isSignedIn()
+        && isValidId(memberId)
+        && isValidClanMember(incoming())
+        && (
+          isAdmin() ||
+          (
+            isEditorOrAdmin()
+            && creatorFieldsUnchanged()
+            && (!isSoftDeleted(incoming()) || isMemberCreator(existing()))
+          )
+        );
+      allow delete: if isValidId(memberId)
+        && (isAdmin() || (isEditorOrAdmin() && isMemberCreator(existing())));
     }
 
     // Consolidated Genealogical Ledger
@@ -298,6 +365,26 @@ service cloud.firestore {
       allow list: if isSignedIn();
       allow create, update: if isValidId(docId) && isEditorOrAdmin();
       allow delete: if isValidId(docId) && isAdmin();
+    }
+
+    // Genealogy Branch Structure Repository (Readable by signed-in archive users; Managed strictly by Administrators)
+    match /branches/{branchId} {
+      allow get: if isValidId(branchId) && isSignedIn();
+      allow list: if isSignedIn();
+      allow create: if isSignedIn()
+        && isValidId(branchId)
+        && isValidBranch(incoming())
+        && incoming().id == branchId
+        && isAdmin();
+      allow update: if isSignedIn()
+        && isValidId(branchId)
+        && isValidBranch(incoming())
+        && incoming().id == existing().id
+        && isAdmin();
+      allow delete: if isSignedIn()
+        && isValidId(branchId)
+        && isAdmin()
+        && (!('isCore' in existing()) || existing().isCore != true);
     }
 
     // Startup Connection Check Document

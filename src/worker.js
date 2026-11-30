@@ -96,10 +96,24 @@ export default {
           (url.pathname === "/api/content" && request.method === "GET" && !url.searchParams.get("key")) ||
           (url.pathname === "/api/visitors" && request.method === "GET") ||
           (url.pathname === "/api/stats" && request.method === "GET") ||
+          (url.pathname === "/api/metrics" && request.method === "GET") ||
+          (url.pathname === "/api/auth/users" && request.method === "GET") ||
+          (url.pathname.startsWith("/api/auth/users/") && request.method === "POST") ||
+          (url.pathname === "/api/db/collections/users" && request.method === "GET") ||
+          (url.pathname === "/api/recycle-bin" && request.method === "GET") ||
           (url.pathname === "/api/members" && request.method === "DELETE");
 
         if (requiresAdmin) {
-          const authError = await authorizeAdmin(request, corsHeaders);
+          const authError = await authorizeAdmin(request, env, corsHeaders);
+          if (authError) return authError;
+        }
+
+        const requiresEditorOrAdmin =
+          (url.pathname === "/api/members" && (request.method === "POST" || request.method === "PUT")) ||
+          (url.pathname === "/api/db/sync/records" && request.method === "POST");
+
+        if (requiresEditorOrAdmin) {
+          const authError = await authorizeEditorOrAdmin(request, env, corsHeaders);
           if (authError) return authError;
         }
 
@@ -397,7 +411,7 @@ export default {
         if (url.pathname === "/api/auth/register" && request.method === "POST") {
           await env.DB.prepare(USER_CREATE_SQL).run();
           const body = await request.json();
-          const { email, password, displayName, role, branch } = body;
+          const { email, password, displayName, branch } = body;
           if (!email || !email.includes("@")) {
             return jsonResponse({ error: "A valid email is required" }, 400, corsHeaders);
           }
@@ -407,8 +421,9 @@ export default {
             return jsonResponse({ error: "An account with this email already exists." }, 400, corsHeaders);
           }
           const uid = "user-" + Math.random().toString(36).substring(2, 10);
-          const isFirst = cleanEmail.includes("deodatusmaliti");
-          const assignedRole = role || (isFirst ? "admin" : "viewer");
+          const isOwner = cleanEmail === MASTER_ADMIN_EMAIL;
+          // Newly registered users are always assigned the read-only Viewer role until promoted by an Admin
+          const assignedRole = isOwner ? "admin" : "viewer";
           const dispName = displayName || cleanEmail.split("@")[0];
           const userBranch = branch || "general";
           
@@ -463,6 +478,9 @@ export default {
           const parts = url.pathname.split("/");
           const uid = parts[4];
           const { role } = await request.json();
+          if (!["admin", "editor", "viewer"].includes(role)) {
+            return jsonResponse({ error: "Invalid role. Must be admin, editor, or viewer." }, 400, corsHeaders);
+          }
           await env.DB.prepare("UPDATE users SET role = ? WHERE uid = ?").bind(role, uid).run();
           return jsonResponse({ success: true, role }, 200, corsHeaders);
         }
@@ -480,31 +498,29 @@ export default {
           return jsonResponse({ success: true, members: members ? members.count : 0, contacts: contacts.count, subscribers: subscribers.count }, 200, corsHeaders);
         }
 
-        if (url.pathname === "/api/auth/session") {
+        if (url.pathname === "/api/auth/session" || url.pathname === "/api/auth/me") {
+          const claims = await verifyFirebaseIdToken(request).catch(() => null);
+          if (!claims) {
+            return jsonResponse({
+              success: false,
+              user: null,
+              error: "Authentication required"
+            }, 401, corsHeaders);
+          }
+          await env.DB.prepare(USER_CREATE_SQL).run();
+          const cleanEmail = claims.email.toLowerCase();
+          const isOwner = cleanEmail === MASTER_ADMIN_EMAIL;
+          const dbUser = await env.DB.prepare("SELECT * FROM users WHERE LOWER(email) = ? OR uid = ?").bind(cleanEmail, claims.sub).first();
+          const role = isOwner ? "admin" : (dbUser?.role || "viewer");
           return jsonResponse({
             success: true,
             user: {
-              uid: "Megn1qBe0pMqOHvvJh9ISCsDxG42",
-              email: MASTER_ADMIN_EMAIL,
-              displayName: "Deodatus Maliti",
-              role: "admin",
-              approved: true,
-              active: true
-            },
-            token: "session-" + Date.now()
-          }, 200, corsHeaders);
-        }
-
-        if (url.pathname === "/api/auth/me") {
-          return jsonResponse({
-            success: true,
-            user: {
-              uid: "Megn1qBe0pMqOHvvJh9ISCsDxG42",
-              email: MASTER_ADMIN_EMAIL,
-              displayName: "Deodatus Maliti",
-              role: "admin",
-              approved: true,
-              active: true
+              uid: claims.sub,
+              email: cleanEmail,
+              displayName: dbUser?.display_name || claims.name || cleanEmail.split("@")[0],
+              role,
+              approved: isOwner || role === "admin" || role === "editor",
+              active: dbUser ? dbUser.status !== "inactive" : true
             }
           }, 200, corsHeaders);
         }
@@ -543,7 +559,7 @@ function jsonResponse(data, status, corsHeaders) {
   });
 }
 
-async function authorizeAdmin(request, corsHeaders) {
+async function authorizeAdmin(request, env, corsHeaders) {
   let claims;
   try {
     claims = await verifyFirebaseIdToken(request);
@@ -555,8 +571,41 @@ async function authorizeAdmin(request, corsHeaders) {
     return jsonResponse({ error: "Authentication required" }, 401, corsHeaders);
   }
 
-  if (claims.email.toLowerCase() !== MASTER_ADMIN_EMAIL) {
+  const cleanEmail = claims.email.toLowerCase();
+  if (cleanEmail === MASTER_ADMIN_EMAIL) {
+    return null;
+  }
+
+  await env.DB.prepare(USER_CREATE_SQL).run();
+  const dbUser = await env.DB.prepare("SELECT role, status FROM users WHERE LOWER(email) = ? OR uid = ?").bind(cleanEmail, claims.sub).first();
+  if (!dbUser || dbUser.status === "inactive" || dbUser.role !== "admin") {
     return jsonResponse({ error: "Administrator access required" }, 403, corsHeaders);
+  }
+
+  return null;
+}
+
+async function authorizeEditorOrAdmin(request, env, corsHeaders) {
+  let claims;
+  try {
+    claims = await verifyFirebaseIdToken(request);
+  } catch {
+    return jsonResponse({ error: "Authentication service unavailable" }, 503, corsHeaders);
+  }
+
+  if (!claims) {
+    return jsonResponse({ error: "Authentication required. Please sign in as an Administrator or Editor." }, 401, corsHeaders);
+  }
+
+  const cleanEmail = claims.email.toLowerCase();
+  if (cleanEmail === MASTER_ADMIN_EMAIL) {
+    return null;
+  }
+
+  await env.DB.prepare(USER_CREATE_SQL).run();
+  const dbUser = await env.DB.prepare("SELECT role, status FROM users WHERE LOWER(email) = ? OR uid = ?").bind(cleanEmail, claims.sub).first();
+  if (!dbUser || dbUser.status === "inactive" || (dbUser.role !== "admin" && dbUser.role !== "editor")) {
+    return jsonResponse({ error: "Administrator or Editor access required. Viewers have read-only access." }, 403, corsHeaders);
   }
 
   return null;

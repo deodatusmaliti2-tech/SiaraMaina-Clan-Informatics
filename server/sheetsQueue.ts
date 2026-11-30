@@ -245,7 +245,8 @@ function isRetryableSheetError(status: number, errMsg: string): boolean {
 export async function postToGoogleSheetsWithRetry(
   targetUrl: string,
   payload: any,
-  maxAttempts = 3
+  maxAttempts = 3,
+  attemptTimeoutMs = 25000
 ): Promise<{ ok: boolean; status: number; text: string; parsed: any; errorMessage?: string }> {
   let lastResult: { ok: boolean; status: number; text: string; parsed: any; errorMessage?: string } = {
     ok: false,
@@ -257,7 +258,7 @@ export async function postToGoogleSheetsWithRetry(
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 60000);
+    const timeout = setTimeout(() => controller.abort(), attemptTimeoutMs);
     try {
       const resp = await fetch(targetUrl, {
         method: "POST",
@@ -274,12 +275,20 @@ export async function postToGoogleSheetsWithRetry(
         parsed = JSON.parse(text);
       } catch (e) {}
 
-      const remoteFailed = Boolean(parsed && (parsed.result === "error" || parsed.error));
+      const isHtmlResponse = !parsed && /^\s*<(!doctype|html|head|body)/i.test(text);
+      const htmlTitleMatch = isHtmlResponse ? text.match(/<title[^>]*>([\s\S]*?)<\/title>/i) : null;
+      const htmlSummary = htmlTitleMatch && htmlTitleMatch[1]
+        ? htmlTitleMatch[1].replace(/\s+/g, " ").trim()
+        : (isHtmlResponse ? "Google Apps Script returned an HTML page instead of JSON (check Web App deployment access)." : "");
+
+      const remoteFailed = Boolean(parsed && (parsed.result === "error" || parsed.error)) || isHtmlResponse;
       const detail = parsed
         ? String(parsed.error || parsed.message || parsed.details || parsed.result || "").trim()
-        : resp.ok
-          ? ""
-          : `HTTP ${resp.status}`;
+        : isHtmlResponse
+          ? htmlSummary
+          : resp.ok
+            ? ""
+            : `HTTP ${resp.status}`;
 
       if (resp.ok && !remoteFailed) {
         return { ok: true, status: resp.status, text, parsed };
@@ -288,17 +297,17 @@ export async function postToGoogleSheetsWithRetry(
       lastResult = { ok: false, status: resp.status, text, parsed, errorMessage: detail || `HTTP ${resp.status}` };
 
       if (attempt < maxAttempts && isRetryableSheetError(resp.status, detail)) {
-        const delayMs = 2500 * attempt;
+        const delayMs = 1500 * attempt;
         await new Promise((r) => setTimeout(r, delayMs));
         continue;
       }
       return lastResult;
     } catch (err: any) {
       clearTimeout(timeout);
-      const errMsg = err?.message || String(err);
+      const errMsg = err?.name === "AbortError" ? "Google Sheets request timed out" : (err?.message || String(err));
       lastResult = { ok: false, status: 0, text: "", parsed: null, errorMessage: errMsg };
       if (attempt < maxAttempts) {
-        const delayMs = 2500 * attempt;
+        const delayMs = 1500 * attempt;
         await new Promise((r) => setTimeout(r, delayMs));
         continue;
       }

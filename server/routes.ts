@@ -84,6 +84,10 @@ apiRouter.get(["/readiness", "/health"], async (req: Request, res: Response) => 
   }
 });
 
+apiRouter.post("/visitor", (req: Request, res: Response) => {
+  res.json({ success: true, recorded: true });
+});
+
 apiRouter.get(["/db/handshake", "/db/pulse"], async (req: Request, res: Response) => {
   try {
     const [stats, activeMembers] = await Promise.all([
@@ -195,16 +199,17 @@ apiRouter.post("/auth/register", async (req: Request, res: Response) => {
   }
 });
 
-apiRouter.post("/auth/register-notify", async (req: Request, res: Response) => {
+apiRouter.post("/auth/register-notify", requireAuth, async (req: Request, res: Response) => {
   try {
-    const { uid, email, displayName, branch } = req.body;
-    if (!email) {
-      return res.status(400).json({ success: false, error: "Email is required." });
+    const authedUser = (req as any).user;
+    const { displayName, branch } = req.body || {};
+    const cleanEmail = String(authedUser?.email || "").toLowerCase().trim();
+    if (!cleanEmail) {
+      return res.status(400).json({ success: false, error: "Authenticated email is required." });
     }
-    const cleanEmail = email.toLowerCase().trim();
     const isOwner = cleanEmail === "deodatusmaliti2@gmail.com";
-    const userUid = uid || ("user-" + crypto.createHash("md5").update(cleanEmail).digest("hex").slice(0, 12));
-    const name = displayName || cleanEmail.split("@")[0];
+    const userUid = String(authedUser?.uid || ("user-" + crypto.createHash("md5").update(cleanEmail).digest("hex").slice(0, 12)));
+    const name = (typeof displayName === "string" && displayName.trim()) ? displayName.trim() : (authedUser?.displayName || cleanEmail.split("@")[0]);
 
     let profile = await dbEngine.getUser(userUid);
     if (!profile) {
@@ -236,8 +241,15 @@ apiRouter.post("/auth/register-notify", async (req: Request, res: Response) => {
       await dbEngine.upsertUser(profile);
     } else {
       profile.lastLoginAt = new Date().toISOString();
-      if (displayName) profile.displayName = displayName;
-      if (branch) profile.branch = branch;
+      if (typeof displayName === "string" && displayName.trim()) profile.displayName = displayName.trim();
+      if (typeof branch === "string" && branch.trim()) profile.branch = branch.trim();
+      // Preserve existing admin-assigned role; never allow self-escalation
+      if (isOwner) {
+        profile.role = "admin";
+        profile.approved = true;
+      } else if (!["admin", "editor", "viewer"].includes(profile.role)) {
+        profile.role = "viewer";
+      }
       await dbEngine.upsertUser(profile);
     }
 
@@ -466,6 +478,27 @@ apiRouter.post("/members", requireEditorOrAdmin, async (req: Request, res: Respo
       return res.status(400).json({ success: false, error: "Member firstName or lastName is required." });
     }
 
+    // Prevent editors from overwriting an existing member created by someone else via POST
+    const requestedId = String(req.body["Member ID"] || req.body["MemberID"] || req.body["Record ID"] || req.body.id || req.body.recordId || "").trim();
+    const requestedClanNum = String(req.body.clanMemberNumber || req.body.clan_member_number || "").trim();
+    if (user && user.role === "editor" && (requestedId || requestedClanNum)) {
+      const existingConflict = await dbEngine.getMember(requestedId, requestedClanNum);
+      if (existingConflict && !isMemberUploadedByEditor(existingConflict, user)) {
+        return res.status(403).json({
+          success: false,
+          error: "Permission Denied: A member with this ID already exists and was added by another user."
+        });
+      }
+    }
+
+    // Stamp creator identity strictly from the authenticated user (never trust client-supplied creator fields)
+    const sanitizedCreateBody = { ...(req.body || {}) };
+    delete sanitizedCreateBody.createdBy;
+    delete sanitizedCreateBody.createdByEmail;
+    delete sanitizedCreateBody.addedBy;
+    delete sanitizedCreateBody.userId;
+    sanitizedCreateBody._authorUid = user?.uid || "";
+
     const {
       member,
       isDuplicateRetry,
@@ -473,7 +506,7 @@ apiRouter.post("/members", requireEditorOrAdmin, async (req: Request, res: Respo
       updatedSpouse,
       firestoreSynced,
       firestoreError,
-    } = await dbEngine.addMember(req.body, user.email, submissionId);
+    } = await dbEngine.addMember(sanitizedCreateBody, user.email, submissionId);
 
     // Broadcast immediately to all connected SSE clients before waiting on Google Sheets round-trip
     const allActive = await dbEngine.getMembers(false);
@@ -548,7 +581,7 @@ apiRouter.post(["/members/import", "/members/bulk"], requireEditorOrAdmin, async
       return res.status(400).json({ success: false, error: "No member records supplied in import request." });
     }
 
-    const authorEmail = user?.email || body.author || "csv_importer";
+    const authorEmail = (user?.email || "csv_importer").toLowerCase().trim();
     const result = await dbEngine.importMembersBatch(incomingList, authorEmail);
 
     const allActive = result.members || (await dbEngine.getMembers(false));
@@ -583,14 +616,8 @@ apiRouter.post(["/members/import", "/members/bulk"], requireEditorOrAdmin, async
   }
 });
 
-// POST /api/db/sync/records - Google Sheets autosync endpoint
-apiRouter.post("/db/sync/records", async (req: Request, res: Response, next: NextFunction) => {
-  const body = req.body || {};
-  if (body.author === "google_sheets_autosync" || body.source === "google_sheets") {
-    return next();
-  }
-  return requireEditorOrAdmin(req, res, next);
-}, async (req: Request, res: Response) => {
+// POST /api/db/sync/records - Bulk records sync endpoint (Editor/Admin only)
+apiRouter.post("/db/sync/records", requireEditorOrAdmin, async (req: Request, res: Response) => {
   try {
     const user = (req as any).user;
 
@@ -610,7 +637,7 @@ apiRouter.post("/db/sync/records", async (req: Request, res: Response, next: Nex
       return res.status(400).json({ success: false, error: "No member records supplied in import request." });
     }
 
-    const authorEmail = user?.email || body.author || "csv_importer";
+    const authorEmail = (user?.email || "csv_importer").toLowerCase().trim();
     const result = await dbEngine.importMembersBatch(incomingList, authorEmail);
 
     const allActive = result.members || (await dbEngine.getMembers(false));
@@ -657,12 +684,13 @@ function isMemberUploadedByEditor(member: any, user: any): boolean {
   if (!uEmail && !uUid) return false;
 
   const createdBy = String(member.createdBy || "").trim();
+  const createdByLower = createdBy.toLowerCase();
   const createdByEmail = String(member.createdByEmail || "").toLowerCase().trim();
   const addedBy = String(member.addedBy || "").toLowerCase().trim();
   const recordUserId = String(member.userId || "").trim();
 
   if (uUid && (createdBy === uUid || recordUserId === uUid)) return true;
-  if (uEmail && (createdByEmail === uEmail || addedBy === uEmail || createdBy === uEmail)) return true;
+  if (uEmail && (createdByEmail === uEmail || addedBy === uEmail || createdByLower === uEmail)) return true;
 
   return false;
 }
@@ -671,7 +699,7 @@ function isMemberUploadedByEditor(member: any, user: any): boolean {
 apiRouter.put(["/members", "/members/:id"], requireEditorOrAdmin, async (req: Request, res: Response) => {
   try {
     const user = (req as any).user;
-    const body = req.body || {};
+    const body = { ...(req.body || {}) };
     const id = String(req.params.id || body.id || body.recordId || "");
 
     if (!id) {
@@ -680,11 +708,28 @@ apiRouter.put(["/members", "/members/:id"], requireEditorOrAdmin, async (req: Re
 
     const existingBefore = await dbEngine.getMember(id, body.clanMemberNumber);
     if (user && user.role === "editor") {
-      if (existingBefore && !isMemberUploadedByEditor(existingBefore, user)) {
+      if (!existingBefore) {
+        return res.status(404).json({
+          success: false,
+          error: "Member record not found."
+        });
+      }
+      if (!isMemberUploadedByEditor(existingBefore, user)) {
         return res.status(403).json({
           success: false,
-          error: "Permission Denied: Editors can only edit or update member records that they have added into the app themselves."
+          error: "Permission Denied: Editors can only edit or update member records that they have added into the database themselves."
         });
+      }
+      // Prevent editors from spoofing creator attribution or soft-deleting via PUT
+      delete body.createdBy;
+      delete body.createdByEmail;
+      delete body.addedBy;
+      delete body.userId;
+      delete body.deleted;
+      delete body.deletedAt;
+      if (body.active === false || String(body.status || "").toLowerCase().trim() === "deleted") {
+        delete body.active;
+        delete body.status;
       }
     }
 
@@ -766,11 +811,17 @@ apiRouter.delete(["/members/:id", "/members"], requireEditorOrAdmin, async (req:
       memberToPurge = all.find(m => m.id === id || m.recordId === id) || null;
     }
 
-    if (user && user.role === "editor" && memberToPurge) {
+    if (user && user.role === "editor") {
+      if (!memberToPurge) {
+        return res.status(404).json({
+          success: false,
+          error: "Permission Denied: Member record not found or could not be verified as added by your account."
+        });
+      }
       if (!isMemberUploadedByEditor(memberToPurge, user)) {
         return res.status(403).json({
           success: false,
-          error: "Permission Denied: Editors can only delete member records that they have added into the app themselves."
+          error: "Permission Denied: Editors can only delete member records that they have added into the database themselves."
         });
       }
     }
@@ -883,12 +934,12 @@ apiRouter.post("/members/batch-delete", requireEditorOrAdmin, async (req: Reques
     if (user && user.role === "editor") {
       const forbidden = ids.filter(id => {
         const found = allMembersBefore.find(m => m.id === id || m.recordId === id || m.clanMemberNumber === id);
-        return found && !isMemberUploadedByEditor(found, user);
+        return !found || !isMemberUploadedByEditor(found, user);
       });
       if (forbidden.length > 0) {
         return res.status(403).json({
           success: false,
-          error: `Permission Denied: Editors can only delete member records that they have added into the app themselves. You do not have permission to delete ${forbidden.length} of the selected records.`
+          error: `Permission Denied: Editors can only delete member records that they have added into the database themselves. You do not have permission to delete ${forbidden.length} of the selected records.`
         });
       }
     }
@@ -964,8 +1015,12 @@ apiRouter.post("/members/batch-delete", requireEditorOrAdmin, async (req: Reques
 // 6. Recycle Bin Endpoints
 apiRouter.get("/recycle-bin", requireEditorOrAdmin, async (req: Request, res: Response) => {
   try {
+    const user = (req as any).user;
     const all = await dbEngine.getMembers(true);
-    const deletedMembers = all.filter((m) => m.deleted);
+    let deletedMembers = all.filter((m) => m.deleted);
+    if (user && user.role === "editor") {
+      deletedMembers = deletedMembers.filter((m) => isMemberUploadedByEditor(m, user));
+    }
     res.json({
       success: true,
       count: deletedMembers.length,
@@ -979,13 +1034,28 @@ apiRouter.get("/recycle-bin", requireEditorOrAdmin, async (req: Request, res: Re
 apiRouter.post("/recycle-bin/:id/restore", requireEditorOrAdmin, async (req: Request, res: Response) => {
   try {
     const user = (req as any).user;
-    const restored = await dbEngine.restoreMember(req.params.id, user.email);
+    const targetId = req.params.id;
+    let targetMember = await dbEngine.getMember(targetId);
+    if (!targetMember) {
+      const all = await dbEngine.getMembers(true);
+      targetMember = all.find((m) => m.id === targetId || m.recordId === targetId) || null;
+    }
+    if (user && user.role === "editor") {
+      if (!targetMember || !isMemberUploadedByEditor(targetMember, user)) {
+        return res.status(403).json({
+          success: false,
+          error: "Permission Denied: Editors can only restore member records that they have added themselves."
+        });
+      }
+    }
+
+    const restored = await dbEngine.restoreMember(targetId, user.email);
     const allActive = await dbEngine.getMembers(false);
 
     syncManager.broadcast("doc_change", {
       action: "RESTORE",
       collection: "members",
-      id: req.params.id,
+      id: targetId,
       doc: restored,
       records: allActive,
       count: allActive.length,
@@ -1008,16 +1078,32 @@ apiRouter.delete("/recycle-bin/:id/permanent", requireEditorOrAdmin, async (req:
   try {
     const user = (req as any).user;
     const targetId = req.params.id;
-    const allMembers = await dbEngine.getMembers(true);
-    const memberToPurge = allMembers.find(m => m.id === targetId || m.recordId === targetId) || { id: targetId };
+    let memberToPurge = await dbEngine.getMember(targetId);
+    if (!memberToPurge) {
+      const allMembers = await dbEngine.getMembers(true);
+      memberToPurge = allMembers.find(m => m.id === targetId || m.recordId === targetId) || null;
+    }
+
+    if (user && user.role === "editor") {
+      if (!memberToPurge) {
+        return res.status(404).json({
+          success: false,
+          error: "Permission Denied: Member record not found or could not be verified as added by your account."
+        });
+      }
+      if (!isMemberUploadedByEditor(memberToPurge, user)) {
+        return res.status(403).json({
+          success: false,
+          error: "Permission Denied: Editors can only permanently delete member records that they have added into the database themselves."
+        });
+      }
+    }
 
     await dbEngine.permanentDeleteMember(targetId, user.email);
 
-    if (memberToPurge) {
-      await syncDeletionToGoogleSheets([memberToPurge], (confirmedIds) => {
-        markDeletionConfirmedOnSheet(confirmedIds);
-      });
-    }
+    await syncDeletionToGoogleSheets([memberToPurge || { id: targetId }], (confirmedIds) => {
+      markDeletionConfirmedOnSheet(confirmedIds);
+    });
 
     syncManager.broadcast("sync_pulse", {
       action: "PERMANENT_DELETION",
@@ -1079,7 +1165,7 @@ if (!process.env.GITHUB_TOKEN) {
   process.env.GITHUB_TOKEN = loadStoredGitHubToken();
 }
 
-apiRouter.get(["/github/token", "/github/info"], (req: Request, res: Response) => {
+apiRouter.get(["/github/token", "/github/info"], requireAdmin, (req: Request, res: Response) => {
   const currentToken = process.env.GITHUB_TOKEN || loadStoredGitHubToken();
   const hasToken = Boolean(currentToken);
   const repo = process.env.GITHUB_REPO || CONNECTED_GITHUB_REPO;
@@ -1094,7 +1180,7 @@ apiRouter.get(["/github/token", "/github/info"], (req: Request, res: Response) =
   });
 });
 
-apiRouter.post("/github/token", (req: Request, res: Response) => {
+apiRouter.post("/github/token", requireAdmin, (req: Request, res: Response) => {
   const { token, repo } = req.body || {};
   if (typeof token === "string" && token.trim()) {
     const trimmed = token.trim();
@@ -1291,7 +1377,7 @@ async function pushFileToGitHubAPI(filePath: string, content: string, message: s
   return await putRes.json();
 }
 
-apiRouter.post("/github/push", async (req: Request, res: Response) => {
+apiRouter.post("/github/push", requireAdmin, async (req: Request, res: Response) => {
   try {
     const { message, files, token: bodyToken, repo: bodyRepo } = req.body || {};
     const repo = (bodyRepo && typeof bodyRepo === "string" && bodyRepo.trim()) ? bodyRepo.trim() : (process.env.GITHUB_REPO || CONNECTED_GITHUB_REPO);
@@ -1505,7 +1591,7 @@ apiRouter.post("/github/push", async (req: Request, res: Response) => {
   }
 });
 
-apiRouter.all("/github/pull", async (req: Request, res: Response) => {
+apiRouter.all("/github/pull", requireAdmin, async (req: Request, res: Response) => {
   try {
     const repo = CONNECTED_GITHUB_REPO;
     let records: any[] = [];
@@ -1570,8 +1656,8 @@ let mockSheetDatabase: any[] = [
   }
 ];
 
-// Mock Google Sheets Web App Endpoint for local testing & automated diagnostics
-apiRouter.all("/sheets/mock-echo", (req: Request, res: Response) => {
+// Mock Google Sheets Web App Endpoint for local testing & automated diagnostics (Admin only)
+apiRouter.all("/sheets/mock-echo", requireAdmin, (req: Request, res: Response) => {
   const method = req.method;
   const body = req.body;
   const query = req.query;
@@ -1747,7 +1833,7 @@ apiRouter.all("/sheets/mock-echo", (req: Request, res: Response) => {
   res.json(mockSheetDatabase);
 });
 
-apiRouter.post("/sheets/push", async (req: Request, res: Response) => {
+apiRouter.post("/sheets/push", requireEditorOrAdmin, async (req: Request, res: Response) => {
   try {
     const { webAppUrl, member, members } = req.body;
     if (!webAppUrl) {
@@ -1766,7 +1852,7 @@ apiRouter.post("/sheets/push", async (req: Request, res: Response) => {
 
     const targetUrl = normalizeTargetUrl(webAppUrl);
     resetSheetSyncSignature();
-    const outcome = await runSerializedGoogleSheetsTask(() => postToGoogleSheetsWithRetry(targetUrl, payload, 3));
+    const outcome = await runSerializedGoogleSheetsTask(() => postToGoogleSheetsWithRetry(targetUrl, payload, 2, 20000));
 
     if (!outcome.ok) {
       console.warn("[Sheets Push Proxy Notice]: Remote sheet reported:", outcome.errorMessage || "Remote sheet access issue");
@@ -1780,7 +1866,7 @@ apiRouter.post("/sheets/push", async (req: Request, res: Response) => {
   }
 });
 
-apiRouter.post("/sheets/delete", async (req: Request, res: Response) => {
+apiRouter.post("/sheets/delete", requireEditorOrAdmin, async (req: Request, res: Response) => {
   try {
     const { webAppUrl, id, email, clanMemberNumber, firstName, middleName, lastName, name, names, ids, action } = req.body;
     if (!webAppUrl) {
@@ -1963,7 +2049,7 @@ apiRouter.post(["/upload/photo", "/sheets/upload-photo"], requireEditorOrAdmin, 
 });
 
 // Test Google Drive Folder Authorization Status (verifying both Folder Access and Write Capability)
-apiRouter.post(["/sheets/test-drive", "/drive/test-auth", "/drive/test"], async (req: Request, res: Response) => {
+apiRouter.post(["/sheets/test-drive", "/drive/test-auth", "/drive/test"], requireEditorOrAdmin, async (req: Request, res: Response) => {
   try {
     const { webAppUrl, folderId } = req.body || {};
     let targetUrl = String(webAppUrl || "").trim();
@@ -2063,7 +2149,7 @@ apiRouter.post(["/sheets/test-drive", "/drive/test-auth", "/drive/test"], async 
 });
 
 // Auto-migrate any previously cached local photos to Google Drive Folder
-apiRouter.post(["/upload/migrate-local-photos", "/drive/migrate-photos", "/sheets/migrate-photos"], async (req: Request, res: Response) => {
+apiRouter.post(["/upload/migrate-local-photos", "/drive/migrate-photos", "/sheets/migrate-photos"], requireAdmin, async (req: Request, res: Response) => {
   try {
     const { webAppUrl, folderId } = req.body || {};
     let targetUrl = String(webAppUrl || "").trim();
@@ -2352,7 +2438,7 @@ apiRouter.post(["/upload/migrate-local-photos", "/drive/migrate-photos", "/sheet
 });
 
 // Synchronize and health-check photos bidirectionally between Google Drive, App Database, and Google Sheets
-apiRouter.post(["/drive/sync-photos", "/upload/sync-photos", "/sheets/sync-photos"], async (req: Request, res: Response) => {
+apiRouter.post(["/drive/sync-photos", "/upload/sync-photos", "/sheets/sync-photos"], requireEditorOrAdmin, async (req: Request, res: Response) => {
   try {
     const { webAppUrl, folderId } = req.body || {};
     let targetUrl = String(webAppUrl || "").trim();
@@ -2488,7 +2574,18 @@ const formatGoogleSheetCsvUrl = (url: string): string => {
 };
 
 // Webhook endpoint to accept instant edit/change notifications from Google Sheets Apps Script triggers
-apiRouter.all("/sheets/webhook", async (req: Request, res: Response) => {
+apiRouter.all("/sheets/webhook", (req: Request, res: Response, next: NextFunction) => {
+  const configuredSecret = process.env.SHEETS_WEBHOOK_SECRET;
+  const providedSecret = String(req.headers["x-webhook-secret"] || "");
+  if (configuredSecret && providedSecret) {
+    const a = Buffer.from(configuredSecret);
+    const b = Buffer.from(providedSecret);
+    if (a.length === b.length && crypto.timingSafeEqual(a, b)) {
+      return next();
+    }
+  }
+  return requireEditorOrAdmin(req, res, next);
+}, async (req: Request, res: Response) => {
   try {
     const payload = req.body || {};
     const membersToProcess = Array.isArray(payload.members)
@@ -2521,7 +2618,7 @@ apiRouter.all("/sheets/webhook", async (req: Request, res: Response) => {
 });
 
 // Explicit endpoint to trigger immediate background sheet sync
-apiRouter.post(["/sheets/sync", "/sheets/force-sync"], async (req: Request, res: Response) => {
+apiRouter.post(["/sheets/sync", "/sheets/force-sync"], requireEditorOrAdmin, async (req: Request, res: Response) => {
   try {
     await serverSyncSheetToApp();
     const records = await dbEngine.getMembers(false);
@@ -2546,6 +2643,14 @@ apiRouter.post(["/sheets/fetch-csv", "/sheets/fetch-data"], async (req: Request,
     }
 
     let fetchUrl = formatGoogleSheetCsvUrl(normalizeTargetUrl(url));
+    try {
+      const parsedTarget = new URL(fetchUrl);
+      if (parsedTarget.protocol !== "https:" || (parsedTarget.hostname !== "docs.google.com" && parsedTarget.hostname !== "script.google.com")) {
+        return res.status(400).json({ success: false, error: "Only HTTPS Google Sheets or Google Apps Script URLs are allowed." });
+      }
+    } catch {
+      return res.status(400).json({ success: false, error: "Invalid URL format." });
+    }
     const isAppsScript = fetchUrl.includes("script.google.com");
     const cacheBusterUrl = fetchUrl + (fetchUrl.includes("?") ? "&" : "?") + "_cb=" + Date.now();
 
@@ -2623,8 +2728,8 @@ apiRouter.post(["/sheets/fetch-csv", "/sheets/fetch-data"], async (req: Request,
   }
 });
 
-// Test connection to Google Sheet or Apps Script Web App
-apiRouter.post("/sheets/test-connection", async (req: Request, res: Response) => {
+// Test connection to Google Sheet or Apps Script Web App (Editor or Admin only)
+apiRouter.post("/sheets/test-connection", requireEditorOrAdmin, async (req: Request, res: Response) => {
   try {
     const { webAppUrl, sheetUrl } = req.body;
     const testUrl = (webAppUrl || sheetUrl || "").trim();
@@ -2636,6 +2741,14 @@ apiRouter.post("/sheets/test-connection", async (req: Request, res: Response) =>
     let fetchUrl = normalizeTargetUrl(testUrl);
     if (!isAppsScript && (fetchUrl.includes("/edit") || fetchUrl.includes("/view"))) {
       fetchUrl = fetchUrl.replace(/\/edit.*$/, "").replace(/\/view.*$/, "") + "/export?format=csv";
+    }
+    try {
+      const parsedTarget = new URL(fetchUrl);
+      if (parsedTarget.protocol !== "https:" || (parsedTarget.hostname !== "docs.google.com" && parsedTarget.hostname !== "script.google.com")) {
+        return res.status(400).json({ success: false, error: "Only HTTPS Google Sheets or Google Apps Script URLs are allowed." });
+      }
+    } catch {
+      return res.status(400).json({ success: false, error: "Invalid URL format." });
     }
 
     const controller = new AbortController();
@@ -2729,7 +2842,7 @@ apiRouter.get(["/db/spreadsheet", "/sheets/config"], async (req: Request, res: R
   }
 });
 
-apiRouter.post("/db/spreadsheet", async (req: Request, res: Response) => {
+apiRouter.post("/db/spreadsheet", requireAdmin, async (req: Request, res: Response) => {
   try {
     const { spreadsheetId, spreadsheetTitle, webAppUrl, sheetUrl } = req.body;
     const current = fs.existsSync(spreadsheetConfigFile)
@@ -2752,7 +2865,7 @@ apiRouter.post("/db/spreadsheet", async (req: Request, res: Response) => {
   }
 });
 
-apiRouter.delete("/db/spreadsheet", async (req: Request, res: Response) => {
+apiRouter.delete("/db/spreadsheet", requireAdmin, async (req: Request, res: Response) => {
   try {
     if (fs.existsSync(spreadsheetConfigFile)) {
       const current = JSON.parse(fs.readFileSync(spreadsheetConfigFile, "utf-8"));

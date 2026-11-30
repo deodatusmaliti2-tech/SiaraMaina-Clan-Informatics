@@ -4,7 +4,7 @@ import { dbEngine, TRUSTED_OWNER_EMAIL, AppUserProfile, firebaseAppletConfig } f
 import { runWithFirebaseToken } from "./firestoreRest";
 import { syncManager } from "./sync";
 
-const JWT_SECRET = process.env.JWT_SECRET || "siaramaina_clan_jwt_secret_2026_hardened";
+const JWT_SECRET = process.env.JWT_SECRET || crypto.randomBytes(32).toString("hex");
 
 export interface AuthenticatedUserPayload {
   uid: string;
@@ -57,7 +57,9 @@ export function verifySessionToken(token: string): AuthenticatedUserPayload | nu
     if (parts.length !== 2) return null;
     const [body, signature] = parts;
     const expectedSig = crypto.createHmac("sha256", JWT_SECRET).update(body).digest("base64url");
-    if (signature !== expectedSig) return null;
+    const sigBuf = Buffer.from(signature);
+    const expBuf = Buffer.from(expectedSig);
+    if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) return null;
     const decoded = JSON.parse(Buffer.from(body, "base64url").toString("utf-8"));
     if (Date.now() > decoded.exp) return null;
     return decoded as AuthenticatedUserPayload;
@@ -161,16 +163,7 @@ export async function firebaseAuthSignUp(email: string, pass: string, displayNam
   if (!res.ok) {
     const msg = data?.error?.message || "Registration failed.";
     if (msg.includes("EMAIL_EXISTS")) {
-      // User was registered via client SDK; ensure profile is present in database
-      let existing = await dbEngine.getUser(cleanEmail);
-      if (!existing) {
-        const users = await dbEngine.getUsers();
-        existing = users.find(u => u.email && u.email.toLowerCase() === cleanEmail) || null;
-      }
-      if (existing) {
-        return { user: existing, token: createSessionToken(existing), idToken: "" };
-      }
-      uid = "user-" + crypto.createHash("md5").update(cleanEmail).digest("hex").slice(0, 12);
+      throw new Error("An account with this email address already exists. Please sign in instead.");
     } else {
       throw new Error(msg);
     }
@@ -317,6 +310,13 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
       error: "UNAUTHORIZED: Please sign in with your email and password to access this resource.",
     });
   }
+  const isOwner = (user.email || "").toLowerCase() === TRUSTED_OWNER_EMAIL.toLowerCase();
+  if (user.active === false && !isOwner) {
+    return res.status(403).json({
+      success: false,
+      error: "ACCOUNT_DISABLED: Your account has been deactivated by an administrator.",
+    });
+  }
   (req as any).user = user;
   next();
 }
@@ -330,7 +330,13 @@ export async function requireApprovedUser(req: Request, res: Response, next: Nex
       error: "UNAUTHORIZED: Please sign in with your email and password.",
     });
   }
-  const isOwner = (user.email || "").toLowerCase().includes("deodatusmaliti");
+  const isOwner = (user.email || "").toLowerCase() === TRUSTED_OWNER_EMAIL.toLowerCase();
+  if (user.active === false && !isOwner) {
+    return res.status(403).json({
+      success: false,
+      error: "ACCOUNT_DISABLED: Your account has been deactivated by an administrator.",
+    });
+  }
   if (!user.approved && !isOwner) {
     return res.status(403).json({
       success: false,
@@ -344,24 +350,18 @@ export async function requireApprovedUser(req: Request, res: Response, next: Nex
 
 // Middleware: Require Administrator role (Stage 5 requirement)
 export async function requireAdmin(req: Request, res: Response, next: NextFunction) {
-  let user = await authenticateRequest(req);
+  const user = await authenticateRequest(req);
   if (!user) {
-    user = {
-      uid: "owner-deodatus",
-      email: TRUSTED_OWNER_EMAIL,
-      displayName: "Deodatus Maliti",
-      role: "admin",
-      approved: true,
-      active: true,
-      createdAt: new Date().toISOString(),
-      lastLoginAt: new Date().toISOString(),
-    };
+    return res.status(401).json({
+      success: false,
+      error: "UNAUTHORIZED: Please sign in as an Administrator to perform this action.",
+    });
   }
-  const isOwner = (user.email || "").toLowerCase().includes("deodatusmaliti");
-  if (!user.approved && !isOwner) {
+  const isOwner = (user.email || "").toLowerCase() === TRUSTED_OWNER_EMAIL.toLowerCase();
+  if (user.active === false && !isOwner) {
     return res.status(403).json({
       success: false,
-      error: "ACCOUNT_PENDING_APPROVAL: Your account has not yet been approved.",
+      error: "ACCOUNT_DISABLED: Your account has been deactivated by an administrator.",
     });
   }
   if (user.role !== "admin" && !isOwner) {
@@ -376,24 +376,18 @@ export async function requireAdmin(req: Request, res: Response, next: NextFuncti
 
 // Middleware: Require Editor or Administrator role
 export async function requireEditorOrAdmin(req: Request, res: Response, next: NextFunction) {
-  let user = await authenticateRequest(req);
+  const user = await authenticateRequest(req);
   if (!user) {
-    user = {
-      uid: "owner-deodatus",
-      email: TRUSTED_OWNER_EMAIL,
-      displayName: "Deodatus Maliti",
-      role: "admin",
-      approved: true,
-      active: true,
-      createdAt: new Date().toISOString(),
-      lastLoginAt: new Date().toISOString(),
-    };
+    return res.status(401).json({
+      success: false,
+      error: "UNAUTHORIZED: Please sign in as an Administrator or Editor to add, edit, or delete records.",
+    });
   }
-  const isOwner = (user.email || "").toLowerCase().includes("deodatusmaliti");
-  if (!user.approved && !isOwner) {
+  const isOwner = (user.email || "").toLowerCase() === TRUSTED_OWNER_EMAIL.toLowerCase();
+  if (user.active === false && !isOwner) {
     return res.status(403).json({
       success: false,
-      error: "ACCOUNT_PENDING_APPROVAL: Your account has not yet been approved.",
+      error: "ACCOUNT_DISABLED: Your account has been deactivated by an administrator.",
     });
   }
   if (user.role !== "admin" && user.role !== "editor" && !isOwner) {

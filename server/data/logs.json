@@ -1,13 +1,5 @@
 [
   {
-    "id": "log-1795976748118-e156",
-    "eventType": "CONTACT_INQUIRY_RECEIVED",
-    "action": "Contact enquiry from Deodatus Maliti (dmaliti@researchlinktz.com) addressed to deodatusmaliti2@gmail.com: \"Editorial:\"",
-    "actorEmail": "dmaliti@researchlinktz.com",
-    "targetId": "inq-1795976748117-5bd283",
-    "timestamp": "2026-11-29T18:25:48.118Z"
-  },
-  {
     "id": "log-1795777552706",
     "eventType": "USER_DELETED",
     "action": "Administrator deodatusmaliti2@gmail.com deleted user user-smoke-1795777552670 (smoke.test@example.com)",

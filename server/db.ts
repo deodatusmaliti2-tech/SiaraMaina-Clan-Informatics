@@ -421,6 +421,7 @@ const OPTIONAL_STRING_FIELDS = new Set([
   "createdBy",
   "createdByEmail",
   "addedBy",
+  "userId",
   "lastModifiedBy",
   "createdAt",
   "updatedAt",
@@ -938,12 +939,21 @@ export const dbEngine = {
       active: true,
       deleted: false,
       deletedAt: null,
-      createdBy: userEmail || "system",
+      createdBy: String((rawBody as any)._authorUid || userEmail || "system").trim(),
       lastModifiedBy: userEmail || "system",
       createdAt: now,
       updatedAt: now,
       submissionId: subId || "",
     };
+    const normalizedCreatorEmail = String(userEmail || "").toLowerCase().trim();
+    const normalizedCreatorUid = String((rawBody as any)._authorUid || "").trim();
+    if (normalizedCreatorEmail) {
+      (newRecord as any).createdByEmail = normalizedCreatorEmail;
+      (newRecord as any).addedBy = normalizedCreatorEmail;
+    }
+    if (normalizedCreatorUid) {
+      (newRecord as any).userId = normalizedCreatorUid;
+    }
     // Keep legacy display aliases aligned in local JSON
     (newRecord as any).employer = newRecord.organization || "";
     (newRecord as any).residence = newRecord.location || "";
@@ -1131,13 +1141,25 @@ export const dbEngine = {
       id: canonicalId,
       recordId: canonicalId,
       createdAt: baseRecord.createdAt || now,
-      createdBy: baseRecord.createdBy || userEmail || "system",
       active: true,
       deleted: false,
       version: (Number(baseRecord.version) || 0) + 1,
       lastModifiedBy: userEmail || "system",
       updatedAt: now,
     };
+    // Lock creator attribution strictly to existing record metadata so editors cannot hijack ownership
+    if (existing) {
+      if ((existing as any).createdBy !== undefined) (updatedRecord as any).createdBy = (existing as any).createdBy;
+      else delete (updatedRecord as any).createdBy;
+      if ((existing as any).createdByEmail !== undefined) (updatedRecord as any).createdByEmail = (existing as any).createdByEmail;
+      else delete (updatedRecord as any).createdByEmail;
+      if ((existing as any).addedBy !== undefined) (updatedRecord as any).addedBy = (existing as any).addedBy;
+      else delete (updatedRecord as any).addedBy;
+      if ((existing as any).userId !== undefined) (updatedRecord as any).userId = (existing as any).userId;
+      else delete (updatedRecord as any).userId;
+    } else {
+      updatedRecord.createdBy = baseRecord.createdBy || userEmail || "system";
+    }
 
     // Ensure edited member is never shadowed by a stale tombstone
     unrecordDeletion(canonicalId, updatedRecord);
@@ -1541,6 +1563,7 @@ export const dbEngine = {
         deleted: false,
         deletedAt: null,
         createdBy: userEmail,
+        ...(userEmail && userEmail.includes("@") ? { createdByEmail: userEmail.toLowerCase().trim(), addedBy: userEmail.toLowerCase().trim() } : {}),
         lastModifiedBy: userEmail,
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
@@ -1589,6 +1612,9 @@ export const dbEngine = {
           "createdAt",
           "updatedAt",
           "createdBy",
+          "createdByEmail",
+          "addedBy",
+          "userId",
           "lastModifiedBy",
           "version",
           "active",
