@@ -193,11 +193,10 @@ export async function firebaseAuthSignUp(email: string, pass: string, displayNam
   await runWithFirebaseToken(idToken, async () => {
     await dbEngine.saveUser(profile);
 
-    // Broadcast to all connected clients including administrator in real time
+    // Broadcast non-PII registration signal so connected Admin dashboards refresh securely
     syncManager.broadcast("new_user_registered", {
-      user: profile,
+      action: "USER_REGISTERED",
       timestamp: new Date().toISOString(),
-      message: `New user registered: ${profile.displayName} (${profile.email}) with default Viewer role`,
     });
 
     await dbEngine.addAuditLog({

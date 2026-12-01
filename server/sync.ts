@@ -1,6 +1,26 @@
 import { Response } from "express";
 import { WebSocket } from "ws";
 import { dbEngine } from "./db";
+import { getPublicSyncMode } from "./syncMode";
+
+export function sanitizeMemberForViewer<T extends Record<string, any>>(member: T): T {
+  if (!member || typeof member !== "object") return member;
+  const sanitized: Record<string, any> = { ...member };
+  sanitized.phone = "";
+  sanitized.whatsapp = "";
+  sanitized.email = "";
+  sanitized.mobile = "";
+  if ("Phone" in sanitized) sanitized.Phone = "";
+  if ("WhatsApp" in sanitized) sanitized.WhatsApp = "";
+  if ("Email" in sanitized) sanitized.Email = "";
+  if ("Mobile" in sanitized) sanitized.Mobile = "";
+  if ("createdByEmail" in sanitized) sanitized.createdByEmail = "";
+  if ("lastModifiedBy" in sanitized) sanitized.lastModifiedBy = "";
+  if ("addedBy" in sanitized) sanitized.addedBy = "";
+  if ("updatedBy" in sanitized) sanitized.updatedBy = "";
+  sanitized._contactRedacted = true;
+  return sanitized as T;
+}
 
 interface ConnectedSSEClient {
   id: string;
@@ -21,6 +41,11 @@ interface ConnectedWSClient {
 class RealtimeSyncManager {
   private sseClients: Map<string, ConnectedSSEClient> = new Map();
   private wsClients: Map<string, ConnectedWSClient> = new Map();
+  private onClientConnectedCb: (() => void) | null = null;
+
+  public setOnClientConnected(cb: () => void) {
+    this.onClientConnectedCb = cb;
+  }
 
   constructor() {
     // 30-second heartbeat to monitor both SSE and WebSockets
@@ -71,10 +96,14 @@ class RealtimeSyncManager {
           clientId: id,
           status: "CONNECTED",
           activeNodes: this.getActiveClientCount(),
+          syncMode: getPublicSyncMode(),
           timestamp: new Date().toISOString(),
         })}\n\n`
       );
     } catch {}
+    if (this.onClientConnectedCb) {
+      try { this.onClientConnectedCb(); } catch {}
+    }
   }
 
   public removeClient(id: string) {
@@ -110,13 +139,15 @@ class RealtimeSyncManager {
         const msg = JSON.parse(raw.toString());
         if (msg.type === "SYNC_REQUEST") {
           const records = await dbEngine.getMembers(false);
+          const safeRecords = records.map((r) => sanitizeMemberForViewer(r));
           ws.send(JSON.stringify({
             event: "doc_change",
             payload: {
               action: "SYNC_ALL",
               collection: "records",
-              records: records,
-              count: records.length,
+              records: safeRecords,
+              count: safeRecords.length,
+              redacted: true,
               timestamp: new Date().toISOString(),
             }
           }));
@@ -135,16 +166,27 @@ class RealtimeSyncManager {
           status: "CONNECTED",
           activeNodes: this.getActiveClientCount(),
           count: records.length,
+          syncMode: getPublicSyncMode(),
           timestamp: new Date().toISOString(),
         }));
       } catch {}
     }).catch(() => {});
+    if (this.onClientConnectedCb) {
+      try { this.onClientConnectedCb(); } catch {}
+    }
   }
 
-  // Unified immediate broadcast to both WebSockets and SSE
+  // Unified immediate broadcast to both WebSockets and SSE (PII-safe for unauthenticated listeners)
   public broadcast(event: string, payload: any) {
-    const sseData = `event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`;
-    const wsData = JSON.stringify({ event, payload });
+    let safePayload = payload;
+    if (event === "doc_change" && payload && typeof payload === "object") {
+      // Never broadcast raw unredacted member records or author emails over public SSE/WS streams;
+      // clients automatically re-fetch authoritative role-scoped records via authenticated GET /api/members.
+      const { records: _omitRecords, doc: _omitDoc, author: _omitAuthor, ...lightweight } = payload;
+      safePayload = lightweight;
+    }
+    const sseData = `event: ${event}\ndata: ${JSON.stringify(safePayload)}\n\n`;
+    const wsData = JSON.stringify({ event, payload: safePayload });
 
     // 1. Broadcast to SSE Clients
     for (const [clientId, client] of this.sseClients.entries()) {

@@ -9,6 +9,12 @@ import {
   fsRestDeleteDoc,
   fsRestQueryEq,
 } from "./firestoreRest";
+import {
+  isFirestoreEnabled,
+  markPendingReconcile,
+  getSyncModeState,
+  clearPendingReconcile,
+} from "./syncMode";
 
 // 1. Load centralized configuration from firebase-applet-config.json
 const configPath = path.resolve(process.cwd(), "firebase-applet-config.json");
@@ -77,6 +83,7 @@ export function handleServerFirestoreError(err: any, context: string) {
 }
 
 export function isServerFirestoreAvailable(): boolean {
+  if (!isFirestoreEnabled()) return false;
   return Boolean(FS_PROJECT_ID && getRequestFirebaseIdToken() && !serverFirestoreQuotaExhausted);
 }
 
@@ -985,6 +992,8 @@ export const dbEngine = {
         firestoreError = err?.message || String(err);
         handleServerFirestoreError(err, "addMember");
       }
+    } else if (!isFirestoreEnabled()) {
+      markPendingReconcile("firestore", "upsert", memberId);
     }
 
     // Always persist to local JSON store as resilient backup
@@ -1183,6 +1192,8 @@ export const dbEngine = {
         firestoreError = err?.message || String(err);
         handleServerFirestoreError(err, "updateMember");
       }
+    } else if (!isFirestoreEnabled()) {
+      markPendingReconcile("firestore", "upsert", canonicalId);
     }
 
     const local = readJsonFile(membersJsonPath);
@@ -1309,6 +1320,8 @@ export const dbEngine = {
       } catch (err) {
         handleServerFirestoreError(err, "softDeleteMember");
       }
+    } else if (!isFirestoreEnabled()) {
+      markPendingReconcile("firestore", "delete", id);
     }
 
     const local = readJsonFile(membersJsonPath);
@@ -1360,6 +1373,8 @@ export const dbEngine = {
       } catch (err) {
         handleServerFirestoreError(err, "restoreMember");
       }
+    } else if (!isFirestoreEnabled()) {
+      markPendingReconcile("firestore", "upsert", id);
     }
 
     const local = readJsonFile(membersJsonPath);
@@ -1403,6 +1418,8 @@ export const dbEngine = {
       } catch (err) {
         handleServerFirestoreError(err, "permanentDeleteMember");
       }
+    } else {
+      markPendingReconcile("firestore", "delete", id);
     }
 
     const local = readJsonFile(membersJsonPath);
@@ -1424,6 +1441,7 @@ export const dbEngine = {
   ): Promise<{ added: number; updated: number; members: ClanMemberRecord[] }> => {
     let added = 0;
     let updated = 0;
+    const mutatedMembersMap = new Map<string, ClanMemberRecord>();
     const currentList = await dbEngine.getMembers(true);
 
     const map = new Map<string, ClanMemberRecord>();
@@ -1570,7 +1588,7 @@ export const dbEngine = {
       };
 
       if (existing) {
-        // Protect recently edited profiles from being overwritten by a stale background Sheet read
+        // Protect very recently edited profiles (20s window) from being overwritten by a stale background Sheet read
         if (isAutoSyncCall && existing.updatedAt) {
           const modifiedBy = String(existing.lastModifiedBy || "").toLowerCase();
           const isRecentAppEdit =
@@ -1578,7 +1596,7 @@ export const dbEngine = {
             modifiedBy !== "google_sheets_sync" &&
             modifiedBy !== "google_sheets_autosync";
           const updatedAgeMs = Date.now() - new Date(existing.updatedAt).getTime();
-          if (isRecentAppEdit && updatedAgeMs >= 0 && updatedAgeMs < 90000) {
+          if (isRecentAppEdit && updatedAgeMs >= 0 && updatedAgeMs < 20000) {
             continue;
           }
         }
@@ -1707,13 +1725,17 @@ export const dbEngine = {
           existing.updatedAt = new Date().toISOString();
           existing.lastModifiedBy = userEmail;
           registerMemberInMaps(existing);
+          if (existing.id) mutatedMembersMap.set(existing.id, existing);
         }
       } else {
         added++;
         const targetId = targetRecord.id;
         targetRecord.recordId = targetId;
         const tIdKey = targetRecord.id || targetRecord.recordId;
-        if (tIdKey) map.set(tIdKey, targetRecord as ClanMemberRecord);
+        if (tIdKey) {
+          map.set(tIdKey, targetRecord as ClanMemberRecord);
+          mutatedMembersMap.set(tIdKey, targetRecord as ClanMemberRecord);
+        }
         registerMemberInMaps(targetRecord as ClanMemberRecord);
       }
     }
@@ -1757,24 +1779,111 @@ export const dbEngine = {
     syncClanDataFiles(finalList);
 
     const idToken = getRequestFirebaseIdToken();
-    if (idToken && isServerFirestoreAvailable()) {
-      try {
-        for (const m of finalList) {
-          await fsRestSetDoc(FS_PROJECT_ID, FS_DATABASE_ID, "members", m.id, sanitizeForFirestore(m), idToken, true);
-        }
+    const mutatedList = Array.from(mutatedMembersMap.values());
+    if (mutatedList.length > 0) {
+      if (idToken && isServerFirestoreAvailable()) {
+        try {
+          // Only write genuinely added/updated members to Firestore (saves 99% write quota!)
+          for (const m of mutatedList) {
+            await fsRestSetDoc(FS_PROJECT_ID, FS_DATABASE_ID, "members", m.id, sanitizeForFirestore(m), idToken, true);
+          }
 
-        const activeList = finalList.filter((m: any) => m && !m.deleted && m.active !== false);
-        await fsRestSetDoc(FS_PROJECT_ID, FS_DATABASE_ID, "siaraMainaClan", "records", {
-          project: "SiaraMaina Clan Informatics",
-          records: activeList.map(sanitizeForFirestore),
-          lastUpdated: new Date().toISOString()
-        }, idToken, true);
-      } catch (err: any) {
-        handleServerFirestoreError(err, "importMembersBatch");
+          const activeList = finalList.filter((m: any) => m && !m.deleted && m.active !== false);
+          await fsRestSetDoc(FS_PROJECT_ID, FS_DATABASE_ID, "siaraMainaClan", "records", {
+            project: "SiaraMaina Clan Informatics",
+            records: activeList.map(sanitizeForFirestore),
+            lastUpdated: new Date().toISOString()
+          }, idToken, true);
+        } catch (err: any) {
+          handleServerFirestoreError(err, "importMembersBatch");
+          markPendingReconcile("firestore", "upsert", mutatedList.map((m) => m.id));
+        }
+      } else {
+        markPendingReconcile("firestore", "upsert", mutatedList.map((m) => m.id));
       }
     }
 
     return { added, updated, members: finalList };
+  },
+
+  // Lossless catch-up reconciliation into Cloud Firestore when Firestore is re-enabled after being paused
+  reconcileActiveMembersToFirestore: async (): Promise<{ ok: boolean; upserted: number; deleted: number; skipped?: string }> => {
+    const idToken = getRequestFirebaseIdToken();
+    if (!isFirestoreEnabled()) return { ok: false, upserted: 0, deleted: 0, skipped: "firestore_disabled" };
+    if (!idToken || serverFirestoreQuotaExhausted || !FS_PROJECT_ID) {
+      return { ok: false, upserted: 0, deleted: 0, skipped: "no_token_or_quota" };
+    }
+    const modeState = getSyncModeState();
+    const localMembers = readJsonFile(membersJsonPath);
+    const activeMembers = localMembers.filter((m: any) => m && !m.deleted && m.active !== false);
+
+    let upserted = 0;
+    let deleted = 0;
+    try {
+      const targetUpsertIds = new Set(modeState.pendingFirestoreMemberIds);
+      const targetDeleteIds = new Set(modeState.pendingFirestoreDeletedIds);
+
+      // If specific dirty IDs were tracked while paused, push those; if pending flag is set without IDs, push recently updated records
+      const membersToPush = targetUpsertIds.size > 0
+        ? activeMembers.filter((m: any) => targetUpsertIds.has(String(m.id || m.recordId || "")))
+        : (modeState.pendingReconcileToFirestore && modeState.lastFirestoreDisabledAt
+            ? activeMembers.filter((m: any) => {
+                const ts = m.updatedAt ? Date.parse(m.updatedAt) : 0;
+                const offTs = Date.parse(modeState.lastFirestoreDisabledAt || "");
+                return !offTs || ts >= offTs - 60000;
+              })
+            : []);
+
+      let failedUpserts = 0;
+      let failedDeletes = 0;
+
+      for (const m of membersToPush) {
+        const mId = String(m.id || m.recordId || "").trim();
+        if (!mId) continue;
+        try {
+          await fsRestSetDoc(FS_PROJECT_ID, FS_DATABASE_ID, "members", mId, sanitizeForFirestore(m), idToken, true);
+          upserted++;
+        } catch (upErr: any) {
+          failedUpserts++;
+          handleServerFirestoreError(upErr, "reconcileActiveMembersToFirestore:upsert");
+          if (serverFirestoreQuotaExhausted) break;
+        }
+      }
+
+      if (!serverFirestoreQuotaExhausted) {
+        for (const delId of targetDeleteIds) {
+          if (!delId) continue;
+          try {
+            await fsRestDeleteDoc(FS_PROJECT_ID, FS_DATABASE_ID, "members", delId, idToken);
+            deleted++;
+          } catch (delErr: any) {
+            failedDeletes++;
+            handleServerFirestoreError(delErr, "reconcileActiveMembersToFirestore:delete");
+            if (serverFirestoreQuotaExhausted) break;
+          }
+        }
+      }
+
+      if ((upserted > 0 || deleted > 0) && !serverFirestoreQuotaExhausted) {
+        try {
+          await fsRestSetDoc(FS_PROJECT_ID, FS_DATABASE_ID, "siaraMainaClan", "records", {
+            project: "SiaraMaina Clan Informatics",
+            records: activeMembers.map(sanitizeForFirestore),
+            lastUpdated: new Date().toISOString(),
+          }, idToken, true);
+        } catch (ledgerErr) {
+          handleServerFirestoreError(ledgerErr, "reconcileActiveMembersToFirestore:ledger");
+        }
+      }
+
+      if (failedUpserts === 0 && failedDeletes === 0 && !serverFirestoreQuotaExhausted) {
+        clearPendingReconcile("firestore");
+      }
+      return { ok: failedUpserts === 0 && failedDeletes === 0, upserted, deleted };
+    } catch (err: any) {
+      handleServerFirestoreError(err, "reconcileActiveMembersToFirestore");
+      return { ok: false, upserted, deleted, skipped: err?.message || String(err) };
+    }
   },
 
   // Deduplicate users list by email

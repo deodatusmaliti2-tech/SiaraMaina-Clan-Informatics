@@ -6,8 +6,8 @@ import path from "path";
 import fs from "fs";
 import { execSync } from "child_process";
 import { dbEngine, ClanMemberRecord, firebaseAppletConfig, markDeletionConfirmedOnSheet } from "./db";
-import { runWithFirebaseToken } from "./firestoreRest";
-import { syncManager } from "./sync";
+import { runWithFirebaseToken, getRequestFirebaseIdToken } from "./firestoreRest";
+import { syncManager, sanitizeMemberForViewer } from "./sync";
 import {
   firebaseAuthSignIn,
   firebaseAuthSignUp,
@@ -20,7 +20,8 @@ import {
   requireEditorOrAdmin,
 } from "./auth";
 import { metricsEngine } from "./metrics";
-import { serverSyncSheetToApp, ensureInitialSheetSync, resetSheetSyncSignature } from "./sheets";
+import { serverSyncSheetToApp, ensureInitialSheetSync, ensureFreshSheetSync, markRemoteClientActivity, resetSheetSyncSignature, reconcileSheetsOnResume } from "./sheets";
+import { getPublicSyncMode, getSyncModeState, setSyncMode, isFirestoreEnabled, isSheetsEnabled } from "./syncMode";
 import {
   DEFAULT_SHEETS_WEB_APP_URL as QUEUE_DEFAULT_SHEETS_URL,
   normalizeTargetUrl,
@@ -32,11 +33,53 @@ import {
   syncDeletionToGoogleSheets,
   executeDirectSheetsDelete,
 } from "./sheetsQueue";
+import { analyzeClanDataHealth, repairClanDataHealth } from "./dataHealth";
+import {
+  getBackupSchedule,
+  updateBackupSchedule,
+  listAutoBackups,
+  runAutoBackupNow,
+  resolveAutoBackupFile,
+} from "./backupScheduler";
 
 export const spreadsheetConfigFile = path.resolve(process.cwd(), "data/spreadsheet_config.json");
 export const DEFAULT_SHEETS_WEB_APP_URL = QUEUE_DEFAULT_SHEETS_URL;
 
 export const apiRouter = express.Router();
+
+function isPrivilegedStaffUser(user: any): boolean {
+  if (!user || typeof user !== "object") return false;
+  const email = String(user.email || "").toLowerCase().trim();
+  if (email === "deodatusmaliti2@gmail.com") return true;
+  if (user.active === false) return false;
+  const role = String(user.role || "viewer").toLowerCase().trim();
+  return role === "admin" || role === "editor";
+}
+
+let inFlightAutoFirestoreReconcile: Promise<any> | null = null;
+let lastAutoFirestoreReconcileAt = 0;
+
+function scheduleAutoFirestoreReconcile(caller: any) {
+  if (!isFirestoreEnabled() || !isPrivilegedStaffUser(caller)) return;
+  const idToken = getRequestFirebaseIdToken();
+  if (!idToken) return;
+  const modeState = getSyncModeState();
+  const hasPending =
+    modeState.pendingReconcileToFirestore ||
+    modeState.pendingFirestoreMemberIds.length > 0 ||
+    modeState.pendingFirestoreDeletedIds.length > 0;
+  if (!hasPending) return;
+  if (inFlightAutoFirestoreReconcile || (Date.now() - lastAutoFirestoreReconcileAt) < 15000) return;
+
+  lastAutoFirestoreReconcileAt = Date.now();
+  inFlightAutoFirestoreReconcile = runWithFirebaseToken(idToken, () =>
+    dbEngine.reconcileActiveMembersToFirestore()
+  )
+    .catch(() => {})
+    .finally(() => {
+      inFlightAutoFirestoreReconcile = null;
+    });
+}
 
 // 0. Propagate Firebase ID token (3-part JWT) into AsyncLocalStorage for authenticated Firestore REST calls
 apiRouter.use((req: Request, _res: Response, next) => {
@@ -71,7 +114,16 @@ apiRouter.use((req: Request, res: Response, next) => {
 // 2. Health & Readiness Endpoints (Firestore Single Source of Truth)
 apiRouter.get(["/readiness", "/health"], async (req: Request, res: Response) => {
   try {
+    const caller = await authenticateRequest(req).catch(() => null);
     const stats = await dbEngine.getStats();
+    if (!isPrivilegedStaffUser(caller)) {
+      return res.json({
+        ready: true,
+        status: "healthy",
+        stats: { totalRecords: stats.totalRecords },
+        timestamp: new Date().toISOString(),
+      });
+    }
     res.json({
       ready: true,
       status: "healthy",
@@ -88,49 +140,80 @@ apiRouter.post("/visitor", (req: Request, res: Response) => {
   res.json({ success: true, recorded: true });
 });
 
+function computeMembersDataHash(activeMembers: any[], includePrivateFields: boolean): string {
+  const sortedCanonical = (Array.isArray(activeMembers) ? activeMembers : [])
+    .map((m: any) =>
+      [
+        m?.id || m?.recordId || "",
+        m?.firstName || "",
+        m?.middleName || "",
+        m?.lastName || "",
+        m?.clanMemberNumber || "",
+        m?.branchType || "",
+        m?.sex || "",
+        m?.honorific || "",
+        m?.dob || "",
+        m?.birthPeriod || "",
+        m?.placeOfBirth || m?.pob || "",
+        m?.dod || "",
+        m?.deceased ? "1" : "0",
+        m?.deathAge || "",
+        m?.causeOfDeath || "",
+        m?.occupation || "",
+        m?.organization || m?.employer || "",
+        m?.location || m?.residence || "",
+        m?.education || "",
+        m?.course || m?.courseOfStudy || "",
+        m?.employment || m?.employmentStatus || "",
+        m?.maritalStatus || "",
+        m?.religion || "",
+        m?.denomination || "",
+        includePrivateFields ? (m?.phone || "") : "",
+        includePrivateFields ? (m?.whatsapp || "") : "",
+        includePrivateFields ? (m?.email || "") : "",
+        m?.fatherId || "",
+        m?.motherId || "",
+        m?.spouseId || "",
+        Array.isArray(m?.siblingIds) ? m.siblingIds.slice().sort().join(",") : "",
+        m?.narrative || "",
+        m?.photo || m?.storedPhoto || m?.photoUrl || "",
+      ].join("|")
+    )
+    .sort()
+    .join("\n");
+  return crypto.createHash("sha1").update(sortedCanonical).digest("hex").slice(0, 16);
+}
+
 apiRouter.get(["/db/handshake", "/db/pulse"], async (req: Request, res: Response) => {
   try {
-    const [stats, activeMembers] = await Promise.all([
-      dbEngine.getStats(),
+    markRemoteClientActivity();
+    if (isSheetsEnabled()) {
+      await ensureFreshSheetSync(3500, 10000);
+    }
+    const [caller, activeMembers] = await Promise.all([
+      authenticateRequest(req).catch(() => null),
       dbEngine.getMembers(false),
     ]);
-    const sortedCanonical = activeMembers
-      .map((m: any) =>
-        [
-          m?.id || m?.recordId || "",
-          m?.firstName || "",
-          m?.middleName || "",
-          m?.lastName || "",
-          m?.clanMemberNumber || "",
-          m?.branchType || "",
-          m?.sex || "",
-          m?.dob || "",
-          m?.dod || "",
-          m?.deceased ? "1" : "0",
-          m?.occupation || "",
-          m?.organization || m?.employer || "",
-          m?.location || m?.residence || "",
-          m?.education || "",
-          m?.course || "",
-          m?.employment || "",
-          m?.maritalStatus || "",
-          m?.phone || "",
-          m?.whatsapp || "",
-          m?.email || "",
-          m?.fatherId || "",
-          m?.motherId || "",
-          m?.spouseId || "",
-          Array.isArray(m?.siblingIds) ? m.siblingIds.join(",") : "",
-          m?.narrative || "",
-        ].join("|")
-      )
-      .sort()
-      .join("\n");
-    const dataHash = crypto.createHash("sha1").update(sortedCanonical).digest("hex").slice(0, 16);
+    scheduleAutoFirestoreReconcile(caller);
+    const isStaff = isPrivilegedStaffUser(caller);
+    const dataHash = computeMembersDataHash(activeMembers, isStaff);
+    const syncMode = getPublicSyncMode();
 
     res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
     res.setHeader("Pragma", "no-cache");
     res.setHeader("Expires", "0");
+    if (!isStaff) {
+      return res.json({
+        success: true,
+        count: activeMembers.length,
+        dataHash,
+        version: dataHash,
+        syncMode,
+        handshakeTime: new Date().toISOString(),
+        timestamp: new Date().toISOString(),
+      });
+    }
+    const stats = await dbEngine.getStats();
     res.json({
       success: true,
       database: "Cloud Firestore Enterprise (Verified Native Project)",
@@ -140,16 +223,93 @@ apiRouter.get(["/db/handshake", "/db/pulse"], async (req: Request, res: Response
       count: activeMembers.length,
       dataHash,
       version: dataHash,
+      syncMode,
       recycleBinCount: stats.recycleBinCount,
       totalUsers: stats.totalUsers,
       approvedUsers: stats.approvedUsers,
       clientsConnected: syncManager.getActiveClientCount(),
       handshakeTime: new Date().toISOString(),
       timestamp: new Date().toISOString(),
-      message: "Handshake verified. Cloud Firestore is the permanent database authority.",
+      message: "Handshake verified. Dual-database coordinator active.",
     });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// Unified Dual-Database Operating Mode Endpoints (Firestore DB & Google Sheets DB)
+apiRouter.get("/sync/mode", async (req: Request, res: Response) => {
+  const caller = await authenticateRequest(req).catch(() => null);
+  const isStaff = isPrivilegedStaffUser(caller);
+  res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+  res.json({
+    success: true,
+    ...getPublicSyncMode(),
+    ...(isStaff ? { clientsConnected: syncManager.getActiveClientCount() } : {}),
+  });
+});
+
+apiRouter.post("/sync/mode", requireAdmin, async (req: Request, res: Response) => {
+  try {
+    const user = (req as any).user;
+    const body = req.body || {};
+    const partial: { firestoreEnabled?: boolean; sheetsEnabled?: boolean } = {};
+    if (typeof body.firestoreEnabled === "boolean") partial.firestoreEnabled = body.firestoreEnabled;
+    if (typeof body.sheetsEnabled === "boolean") partial.sheetsEnabled = body.sheetsEnabled;
+
+    if (partial.firestoreEnabled === undefined && partial.sheetsEnabled === undefined) {
+      return res.status(400).json({
+        success: false,
+        error: "Provide firestoreEnabled and/or sheetsEnabled boolean values.",
+      });
+    }
+
+    const transition = setSyncMode(partial, user?.email || "admin");
+    const currentMode = getPublicSyncMode();
+
+    // Immediately broadcast mode change to ALL connected remote browsers
+    syncManager.broadcast("sync_mode_changed", {
+      ...currentMode,
+      timestamp: new Date().toISOString(),
+    });
+
+    const reconciliation: {
+      firestore?: any;
+      sheets?: any;
+    } = {};
+
+    // Lossless catch-up reconciliation whenever a paused database is turned back ON
+    if (transition.sheetsResumed) {
+      reconciliation.sheets = await reconcileSheetsOnResume();
+    }
+    if (transition.firestoreResumed) {
+      reconciliation.firestore = await dbEngine.reconcileActiveMembersToFirestore();
+    }
+
+    const anyReconciledMutations = Boolean(
+      (reconciliation.sheets && (reconciliation.sheets.pulledAdded > 0 || reconciliation.sheets.pulledUpdated > 0 || reconciliation.sheets.pulledDeleted > 0)) ||
+      (reconciliation.firestore && (reconciliation.firestore.upserted > 0 || reconciliation.firestore.deleted > 0))
+    );
+
+    if (anyReconciledMutations) {
+      const activeNow = await dbEngine.getMembers(false);
+      syncManager.broadcast("doc_change", {
+        action: "SET",
+        collection: "members",
+        count: activeNow.length,
+        timestamp: new Date().toISOString(),
+      });
+    }
+
+    res.json({
+      success: true,
+      syncMode: getPublicSyncMode(),
+      firestoreResumed: transition.firestoreResumed,
+      sheetsResumed: transition.sheetsResumed,
+      reconciliation,
+    });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err?.message || String(err) });
   }
 });
 
@@ -254,9 +414,8 @@ apiRouter.post("/auth/register-notify", requireAuth, async (req: Request, res: R
     }
 
     syncManager.broadcast("new_user_registered", {
-      user: profile,
+      action: "USER_REGISTERED",
       timestamp: new Date().toISOString(),
-      message: `New user registered: ${profile.displayName} (${profile.email}) with default Viewer role`,
     });
 
     res.json({ success: true, user: profile });
@@ -350,7 +509,6 @@ apiRouter.post("/auth/users/provision", requireAdmin, async (req: Request, res: 
     syncManager.broadcast("auth_change", {
       action: "USER_PROVISIONED",
       uid,
-      email,
       role,
       approved,
       timestamp: new Date().toISOString(),
@@ -430,24 +588,49 @@ apiRouter.delete("/auth/users/:uid", requireAdmin, async (req: Request, res: Res
 // 5. Authoritative Member CRUD Endpoints (Protected by RBAC)
 
 // GET /api/members - Fetch active members synchronized with Google Sheets & Cloud Firestore
+// Personal contact fields (phone, whatsapp, email) and internal author metadata are redacted for Viewers & guests
 apiRouter.get(["/members", "/db/records", "/db/members"], async (req: Request, res: Response) => {
   try {
-    if (req.query.fresh === "1" || req.query.fresh === "true") {
-      await serverSyncSheetToApp({ force: true });
-    } else {
-      await ensureInitialSheetSync(4500);
+    markRemoteClientActivity();
+    const caller = await authenticateRequest(req).catch(() => null);
+    const canViewPrivateFields = isPrivilegedStaffUser(caller);
+
+    if ((req.query.fresh === "1" || req.query.fresh === "true") && isSheetsEnabled()) {
+      if (canViewPrivateFields) {
+        await serverSyncSheetToApp({ force: true });
+      } else {
+        await ensureFreshSheetSync(5000, 5000);
+      }
+    } else if (isSheetsEnabled()) {
+      await ensureFreshSheetSync(4500, 10000);
     }
-    const records = await dbEngine.getMembers(false);
-    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
-    res.setHeader("Pragma", "no-cache");
-    res.setHeader("Expires", "0");
-    res.setHeader("X-Record-Count", String(records.length));
+    scheduleAutoFirestoreReconcile(caller);
+    const rawRecords = await dbEngine.getMembers(false);
+    const dataHash = computeMembersDataHash(rawRecords, canViewPrivateFields);
+    const etag = `"${canViewPrivateFields ? "staff" : "viewer"}-${dataHash}"`;
+    const syncMode = getPublicSyncMode();
+
+    res.setHeader("Cache-Control", "no-cache");
+    res.setHeader("ETag", etag);
+    res.setHeader("X-Data-Hash", dataHash);
+    res.setHeader("X-Record-Count", String(rawRecords.length));
+
+    if (req.headers["if-none-match"] === etag && req.query.fresh !== "1") {
+      return res.status(304).end();
+    }
+
+    const records = canViewPrivateFields
+      ? rawRecords
+      : rawRecords.map((r) => sanitizeMemberForViewer(r));
+
     res.json({
       success: true,
       count: records.length,
+      dataHash,
+      syncMode,
+      redacted: !canViewPrivateFields,
       members: records,
       records: records,
-      data: records,
       timestamp: new Date().toISOString(),
     });
   } catch (err: any) {
@@ -455,14 +638,17 @@ apiRouter.get(["/members", "/db/records", "/db/members"], async (req: Request, r
   }
 });
 
-// GET /api/members/:id - Fetch single member (Requires approved account)
+// GET /api/members/:id - Fetch single member (Requires approved account; contacts redacted for Viewers)
 apiRouter.get("/members/:id", requireApprovedUser, async (req: Request, res: Response) => {
   try {
-    const member = await dbEngine.getMember(req.params.id);
-    if (!member) {
+    const rawMember = await dbEngine.getMember(req.params.id);
+    if (!rawMember) {
       return res.status(404).json({ success: false, error: "Member not found" });
     }
-    res.json({ success: true, member });
+    const caller = (req as any).user;
+    const canViewPrivateFields = isPrivilegedStaffUser(caller);
+    const member = canViewPrivateFields ? rawMember : sanitizeMemberForViewer(rawMember);
+    res.json({ success: true, redacted: !canViewPrivateFields, member });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
   }
@@ -549,8 +735,10 @@ apiRouter.post("/members", requireEditorOrAdmin, async (req: Request, res: Respo
       updatedSpouse,
       updatedSiblings: affectedSiblings || [],
       firestoreSynced,
+      firestoreDeferred: !isFirestoreEnabled(),
       firestoreError,
       sheetSynced: sheetResult.ok,
+      sheetDeferred: Boolean(sheetResult.deferred),
       sheetError: sheetResult.ok ? undefined : sheetResult.errorMessage,
       count: allActive.length,
       isDuplicateRetry,
@@ -781,8 +969,10 @@ apiRouter.put(["/members", "/members/:id"], requireEditorOrAdmin, async (req: Re
       updatedSpouse,
       updatedSiblings: affectedSiblings || [],
       firestoreSynced,
+      firestoreDeferred: !isFirestoreEnabled(),
       firestoreError,
       sheetSynced: sheetResult.ok,
+      sheetDeferred: Boolean(sheetResult.deferred),
       sheetError: sheetResult.ok ? undefined : sheetResult.errorMessage,
       count: allActive.length,
     });
@@ -2620,7 +2810,7 @@ apiRouter.all("/sheets/webhook", (req: Request, res: Response, next: NextFunctio
 // Explicit endpoint to trigger immediate background sheet sync
 apiRouter.post(["/sheets/sync", "/sheets/force-sync"], requireEditorOrAdmin, async (req: Request, res: Response) => {
   try {
-    await serverSyncSheetToApp();
+    await serverSyncSheetToApp({ force: true });
     const records = await dbEngine.getMembers(false);
     res.json({
       success: true,
@@ -2634,8 +2824,8 @@ apiRouter.post(["/sheets/sync", "/sheets/force-sync"], requireEditorOrAdmin, asy
   }
 });
 
-// Proxy to fetch Google Sheet CSV or Apps Script JSON bypassing CORS / redirects
-apiRouter.post(["/sheets/fetch-csv", "/sheets/fetch-data"], async (req: Request, res: Response) => {
+// Proxy to fetch Google Sheet CSV or Apps Script JSON bypassing CORS / redirects (Editor or Admin only)
+apiRouter.post(["/sheets/fetch-csv", "/sheets/fetch-data"], requireEditorOrAdmin, async (req: Request, res: Response) => {
   try {
     const { url } = req.body;
     if (!url) {
@@ -2803,7 +2993,7 @@ apiRouter.post("/sheets/test-connection", requireEditorOrAdmin, async (req: Requ
 export const DEFAULT_SPREADSHEET_ID = "1vL7c7VnL1k8QTtF5pmgk0vY5TGHnRfB6RVSJoFeWdvk";
 export const DEFAULT_SPREADSHEET_URL = "https://docs.google.com/spreadsheets/d/1vL7c7VnL1k8QTtF5pmgk0vY5TGHnRfB6RVSJoFeWdvk/edit";
 
-apiRouter.get(["/db/spreadsheet", "/sheets/config"], async (req: Request, res: Response) => {
+apiRouter.get(["/db/spreadsheet", "/sheets/config"], requireEditorOrAdmin, async (req: Request, res: Response) => {
   try {
     if (fs.existsSync(spreadsheetConfigFile)) {
       const data = JSON.parse(fs.readFileSync(spreadsheetConfigFile, "utf-8"));
@@ -3040,11 +3230,7 @@ apiRouter.post("/contact", async (req: Request, res: Response) => {
 
     syncManager.broadcast("contact_inquiry", {
       id: inquiryId,
-      name,
-      email,
-      subject,
-      recipientEmail: recipientLabel,
-      emailDispatched,
+      action: "CONTACT_INQUIRY_RECEIVED",
       createdAt,
     });
 
@@ -3553,7 +3739,7 @@ function computeLocalDatabaseFootprintBytes(): number {
   return total;
 }
 
-apiRouter.get("/metrics", async (_req: Request, res: Response) => {
+apiRouter.get("/metrics", requireAdmin, async (_req: Request, res: Response) => {
   try {
     const stats = await dbEngine.getStats();
     const baseMetrics = metricsEngine.getMetrics();
@@ -3941,6 +4127,95 @@ apiRouter.get("/db/backups/:filename", requireStrictAdmin, async (req: Request, 
     res.sendFile(resolved);
   } catch (err: any) {
     res.status(500).json({ success: false, error: err?.message || "Failed to download backup file." });
+  }
+});
+
+// 8b. Admin Genealogy Data Health Scanner & One-Click Auto-Repair
+apiRouter.get("/admin/data-health", requireAdmin, async (_req: Request, res: Response) => {
+  try {
+    const members = await dbEngine.getMembers(false);
+    const report = analyzeClanDataHealth(members);
+    res.setHeader("Cache-Control", "no-store");
+    res.json({ success: true, report });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err?.message || "Failed to analyze clan data health." });
+  }
+});
+
+apiRouter.post("/admin/data-health/repair", requireAdmin, async (req: Request, res: Response) => {
+  try {
+    const user = (req as any).user;
+    const result = await repairClanDataHealth(user?.email || "admin");
+    res.json({ success: true, result });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err?.message || "Failed to repair clan data health." });
+  }
+});
+
+// 8c. Admin Scheduled Automated Local Backups
+apiRouter.get("/db/backup/schedule", requireStrictAdmin, async (_req: Request, res: Response) => {
+  try {
+    res.setHeader("Cache-Control", "no-store");
+    res.json({
+      success: true,
+      schedule: getBackupSchedule(),
+      snapshots: listAutoBackups(),
+    });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err?.message || "Failed to load backup schedule." });
+  }
+});
+
+apiRouter.post("/db/backup/schedule", requireStrictAdmin, async (req: Request, res: Response) => {
+  try {
+    const user = (req as any).user;
+    const body = req.body || {};
+    let snapshotResult: any = null;
+
+    if (
+      typeof body.enabled === "boolean" ||
+      body.frequency === "daily" ||
+      body.frequency === "weekly" ||
+      typeof body.retentionCount === "number"
+    ) {
+      updateBackupSchedule(
+        {
+          enabled: typeof body.enabled === "boolean" ? body.enabled : undefined,
+          frequency: body.frequency,
+          retentionCount: typeof body.retentionCount === "number" ? body.retentionCount : undefined,
+        },
+        user?.email || "admin"
+      );
+    }
+
+    if (body.runNow === true) {
+      snapshotResult = await runAutoBackupNow(user?.email || "admin");
+    }
+
+    res.json({
+      success: true,
+      schedule: getBackupSchedule(),
+      snapshots: listAutoBackups(),
+      snapshotResult,
+    });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err?.message || "Failed to update backup schedule." });
+  }
+});
+
+apiRouter.get("/db/backup/auto/:filename", requireStrictAdmin, async (req: Request, res: Response) => {
+  try {
+    const resolved = resolveAutoBackupFile(String(req.params.filename || ""));
+    if (!resolved) {
+      return res.status(404).json({ success: false, error: "Auto-backup snapshot not found." });
+    }
+    const safeName = path.basename(resolved);
+    res.setHeader("Content-Type", "application/json; charset=utf-8");
+    res.setHeader("Content-Disposition", `attachment; filename="${safeName}"`);
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.sendFile(resolved);
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err?.message || "Failed to download auto-backup snapshot." });
   }
 });
 

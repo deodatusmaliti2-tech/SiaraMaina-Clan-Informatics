@@ -1,6 +1,8 @@
 import express from "express";
 import path from "path";
 import fs from "fs";
+import zlib from "zlib";
+import crypto from "crypto";
 import { WebSocketServer } from "ws";
 import cors from "cors";
 import dotenv from "dotenv";
@@ -8,13 +10,16 @@ import { apiRouter } from "./server/routes";
 import { metricsEngine } from "./server/metrics";
 import { syncManager } from "./server/sync";
 import { dbEngine } from "./server/db";
-import cron from "node-cron";
+import { authenticateRequest } from "./server/auth";
 import { triggerInitialSheetSync } from "./server/sheets";
+import { initBackupScheduler } from "./server/backupScheduler";
 
 dotenv.config();
 
 // Run initial server-side sheet sync immediately on startup (awaited with timeout by cold-start GET /api/members)
 triggerInitialSheetSync();
+// Initialize scheduled automated local backup snapshots
+initBackupScheduler();
 
 const app = express();
 const PORT = 3000;
@@ -48,8 +53,8 @@ const corsOptions: cors.CorsOptions = {
       return callback(null, true);
     }
 
-    // Default fallback to allow requesting origin
-    return callback(null, true);
+    // Deny unlisted third-party cross-origin requests
+    return callback(null, false);
   },
   credentials: true,
   methods: ["GET", "POST", "PUT", "DELETE", "OPTIONS", "PATCH"],
@@ -100,6 +105,95 @@ app.use(express.json({
 }));
 app.use(express.urlencoded({ extended: true, limit: "50mb" }));
 
+// Safe HTTP Security Headers (intentionally omitting X-Frame-Options to preserve iframe embedding)
+app.use((_req, res, next) => {
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+  res.setHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=(self)");
+  next();
+});
+
+// Lightweight Sliding-Window Rate Limiter for sensitive auth & public contact endpoints
+interface RateLimitRule {
+  windowMs: number;
+  maxRequests: number;
+  message: string;
+}
+const rateLimitRules: Record<string, RateLimitRule> = {
+  "/api/auth/login": { windowMs: 5 * 60 * 1000, maxRequests: 15, message: "Too many sign-in attempts. Please wait a few minutes before trying again." },
+  "/api/auth/register": { windowMs: 15 * 60 * 1000, maxRequests: 8, message: "Too many registration attempts. Please try again shortly." },
+  "/api/auth/password-reset": { windowMs: 15 * 60 * 1000, maxRequests: 6, message: "Too many password reset requests. Please wait before trying again." },
+  "/api/contact": { windowMs: 10 * 60 * 1000, maxRequests: 10, message: "Too many contact messages submitted. Please wait a few minutes." },
+};
+const rateLimitBuckets = new Map<string, number[]>();
+
+// Periodically prune expired rate-limit buckets to keep memory footprint tiny
+setInterval(() => {
+  const now = Date.now();
+  for (const [key, timestamps] of rateLimitBuckets.entries()) {
+    const fresh = timestamps.filter((t) => now - t < 15 * 60 * 1000);
+    if (fresh.length === 0) rateLimitBuckets.delete(key);
+    else rateLimitBuckets.set(key, fresh);
+  }
+}, 5 * 60 * 1000).unref();
+
+app.use((req, res, next) => {
+  if (req.method !== "POST") return next();
+  const rule = rateLimitRules[req.path];
+  if (!rule) return next();
+
+  const forwarded = String(req.headers["x-forwarded-for"] || "").split(",")[0].trim();
+  const clientIp = forwarded || req.socket.remoteAddress || "unknown";
+  const bucketKey = `${req.path}:${clientIp}`;
+  const now = Date.now();
+  const recent = (rateLimitBuckets.get(bucketKey) || []).filter((ts) => now - ts < rule.windowMs);
+
+  if (recent.length >= rule.maxRequests) {
+    const retryAfterSec = Math.max(1, Math.ceil((rule.windowMs - (now - recent[0])) / 1000));
+    res.setHeader("Retry-After", String(retryAfterSec));
+    return res.status(429).json({
+      success: false,
+      error: rule.message,
+      retryAfterSeconds: retryAfterSec,
+    });
+  }
+
+  recent.push(now);
+  rateLimitBuckets.set(bucketKey, recent);
+  next();
+});
+
+// Built-in Gzip Compression for JSON & API payloads (explicitly skipping SSE streams)
+app.use((req, res, next) => {
+  if (req.method === "HEAD" || req.path === "/api/sync/stream") return next();
+  const acceptEncoding = String(req.headers["accept-encoding"] || "");
+  const supportsGzip = /\bgzip\b/i.test(acceptEncoding);
+  if (!supportsGzip) return next();
+
+  const origJson = res.json.bind(res);
+  res.json = ((body: any) => {
+    try {
+      if (res.headersSent || res.getHeader("Content-Encoding")) {
+        return origJson(body);
+      }
+      const jsonStr = JSON.stringify(body);
+      const rawBuf = Buffer.from(jsonStr, "utf-8");
+      if (rawBuf.length < 1024) {
+        return origJson(body);
+      }
+      res.setHeader("Content-Type", "application/json; charset=utf-8");
+      res.setHeader("Vary", "Accept-Encoding");
+      const compressed = zlib.gzipSync(rawBuf, { level: 6 });
+      res.setHeader("Content-Encoding", "gzip");
+      res.setHeader("Content-Length", String(compressed.length));
+      return res.end(compressed);
+    } catch (_err) {
+      return origJson(body);
+    }
+  }) as any;
+  next();
+});
+
 app.use((req, res, next) => {
   const start = Date.now();
   res.on("finish", () => {
@@ -120,7 +214,23 @@ app.use((req, res, next) => {
 app.get("/api/health", async (req, res) => {
   const uptimeSeconds = process.uptime();
   try {
+    const caller = await authenticateRequest(req).catch(() => null);
+    const isStaff = Boolean(
+      caller &&
+      caller.active !== false &&
+      (caller.role === "admin" || caller.role === "editor" || String(caller.email || "").toLowerCase().trim() === "deodatusmaliti2@gmail.com")
+    );
     const stats = await dbEngine.getStats();
+    if (!isStaff) {
+      return res.json({
+        status: "ok",
+        database: {
+          status: "connected",
+          recordsCount: stats.totalRecords,
+        },
+        timestamp: new Date().toISOString(),
+      });
+    }
     res.json({
       status: "ok",
       version: "3.0.0",
@@ -177,31 +287,102 @@ function resolveSpaEntry(): string {
   return path.join(process.cwd(), "index.html");
 }
 
+// Pre-compressed + ETag-cached SPA entry delivery (cuts ~2.4 MB index.html to ~420 KB on load & 0 bytes on 304)
+interface CachedSpaEntry {
+  filePath: string;
+  mtimeMs: number;
+  etag: string;
+  raw: Buffer;
+  gzip: Buffer;
+}
+let spaEntryCache: CachedSpaEntry | null = null;
+
+function getCompressedSpaEntry(): CachedSpaEntry {
+  const filePath = resolveSpaEntry();
+  const stat = fs.statSync(filePath);
+  if (spaEntryCache && spaEntryCache.filePath === filePath && spaEntryCache.mtimeMs === stat.mtimeMs) {
+    return spaEntryCache;
+  }
+  const raw = fs.readFileSync(filePath);
+  const etag = `"spa-${crypto.createHash("sha1").update(raw).digest("hex").slice(0, 16)}"`;
+  const gzip = zlib.gzipSync(raw, { level: 6 });
+  spaEntryCache = { filePath, mtimeMs: stat.mtimeMs, etag, raw, gzip };
+  return spaEntryCache;
+}
+
+function sendCompressedSpaEntry(req: express.Request, res: express.Response) {
+  try {
+    const entry = getCompressedSpaEntry();
+    res.setHeader("Content-Type", "text/html; charset=utf-8");
+    res.setHeader("Cache-Control", "no-cache, must-revalidate");
+    res.setHeader("ETag", entry.etag);
+    res.setHeader("Vary", "Accept-Encoding");
+
+    const ifNoneMatch = String(req.headers["if-none-match"] || "").trim();
+    if (ifNoneMatch && (ifNoneMatch === entry.etag || ifNoneMatch === `W/${entry.etag}`)) {
+      return res.status(304).end();
+    }
+
+    const acceptEncoding = String(req.headers["accept-encoding"] || "");
+    if (/\bgzip\b/i.test(acceptEncoding)) {
+      res.setHeader("Content-Encoding", "gzip");
+      res.setHeader("Content-Length", String(entry.gzip.length));
+      return res.status(200).end(entry.gzip);
+    }
+    res.setHeader("Content-Length", String(entry.raw.length));
+    return res.status(200).end(entry.raw);
+  } catch (_err) {
+    res.setHeader("Cache-Control", "no-cache, must-revalidate");
+    return res.sendFile(resolveSpaEntry());
+  }
+}
+
 app.get(["/", "/index.html", "/SiaraMainaInformatics.html"], (req, res) => {
-  res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
-  res.setHeader("Pragma", "no-cache");
-  res.setHeader("Expires", "0");
-  res.sendFile(resolveSpaEntry());
+  sendCompressedSpaEntry(req, res);
 });
 
-app.use(express.static(process.cwd()));
+// Block direct static downloads of sensitive data dumps, config files, source files, and internal diagnostics
+// Explicitly allow /manifest.json for PWA installability while keeping all other .json files blocked
+app.use((req, res, next) => {
+  if (req.path.startsWith("/api")) return next();
+  const normalizedPath = decodeURIComponent(req.path || "").toLowerCase();
+  if (normalizedPath === "/manifest.json") {
+    res.setHeader("Content-Type", "application/manifest+json; charset=utf-8");
+    res.setHeader("Cache-Control", "no-cache");
+    return next();
+  }
+  if (normalizedPath === "/sw.js") {
+    res.setHeader("Cache-Control", "no-cache");
+    res.setHeader("Service-Worker-Allowed", "/");
+  }
+  const isBlockedFile =
+    /\.(csv|json|env|ts|tsx|rules|bak|sql|log|md)$/i.test(normalizedPath) ||
+    /(^|\/)\./.test(normalizedPath) ||
+    normalizedPath.endsWith("/diagnostic.html") ||
+    normalizedPath === "/diagnostic.html";
+  if (isBlockedFile) {
+    return res.status(403).json({
+      success: false,
+      error: "Access Restricted: Direct file download is not permitted.",
+    });
+  }
+  next();
+});
+
 const publicPath = path.join(process.cwd(), "public");
 if (fs.existsSync(publicPath)) {
-  app.use(express.static(publicPath));
+  app.use(express.static(publicPath, { dotfiles: "deny" }));
 }
 const distPath = path.join(process.cwd(), "dist");
 if (fs.existsSync(distPath)) {
-  app.use(express.static(distPath));
+  app.use(express.static(distPath, { dotfiles: "deny" }));
 }
 
 app.get("*", (req, res) => {
   if (req.path.startsWith("/api")) {
     return res.status(404).json({ error: "API route not found" });
   }
-  res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
-  res.setHeader("Pragma", "no-cache");
-  res.setHeader("Expires", "0");
-  res.sendFile(resolveSpaEntry());
+  sendCompressedSpaEntry(req, res);
 });
 
 const server = app.listen(Number(PORT), "0.0.0.0", () => {

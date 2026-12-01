@@ -1,5 +1,15 @@
 [
   {
+    "id": "audit-1796128184687-358216",
+    "eventType": "DATA_HEALTH_REPAIR",
+    "action": "DATA_HEALTH_REPAIR",
+    "actorEmail": "deodatusmaliti2@gmail.com",
+    "targetId": "SYSTEM",
+    "targetName": "Clan Genealogy Integrity",
+    "details": "Auto-repaired 17 member records (1 dangling links, 0 self-links, 6 spouse links, 53 sibling links).",
+    "timestamp": "2026-12-01T12:29:42.821Z"
+  },
+  {
     "id": "log-1795777552706",
     "eventType": "USER_DELETED",
     "action": "Administrator deodatusmaliti2@gmail.com deleted user user-smoke-1795777552670 (smoke.test@example.com)",

@@ -1,0 +1,10 @@
+{
+  "enabled": true,
+  "frequency": "daily",
+  "retentionCount": 10,
+  "lastRunAt": null,
+  "lastSnapshotFile": null,
+  "lastMemberCount": 0,
+  "updatedAt": "2026-12-01T08:53:30.917Z",
+  "updatedBy": "system"
+}

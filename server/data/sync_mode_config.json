@@ -1,0 +1,14 @@
+{
+  "firestoreEnabled": true,
+  "sheetsEnabled": true,
+  "pendingReconcileToFirestore": false,
+  "pendingReconcileToSheets": false,
+  "pendingSheetMemberIds": [],
+  "pendingSheetDeletedIds": [],
+  "pendingFirestoreMemberIds": [],
+  "pendingFirestoreDeletedIds": [],
+  "lastFirestoreDisabledAt": "2026-12-01T08:17:02.899Z",
+  "lastSheetsDisabledAt": "2026-12-01T08:17:02.891Z",
+  "updatedAt": "2026-12-01T08:17:04.974Z",
+  "updatedBy": "deodatusmaliti2@gmail.com"
+}

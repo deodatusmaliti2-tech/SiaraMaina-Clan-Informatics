@@ -2,6 +2,7 @@ import fetch from "node-fetch";
 import fs from "fs";
 import path from "path";
 import crypto from "crypto";
+import { isSheetsEnabled, markPendingReconcile } from "./syncMode";
 
 export const DEFAULT_SHEETS_WEB_APP_URL =
   "https://script.google.com/macros/s/AKfycbyLlYZ3pw4-5ENtn_wf6tInqNRAPmHCdDmzJx40g2hUPNVyK3XOcleP9_MaGqktg6V2/exec";
@@ -195,7 +196,7 @@ let activeSheetWriteTasks = 0;
 let lastSheetWriteCompletedAt = 0;
 
 // Grace window after any App -> Sheet write/delete completes before Sheet -> App background sync reads again
-const SHEET_WRITE_COOLDOWN_MS = 25000;
+const SHEET_WRITE_COOLDOWN_MS = 10000;
 
 export function markSheetWriteActivity() {
   lastSheetWriteCompletedAt = Date.now();
@@ -325,6 +326,12 @@ async function flushPendingGoogleSheetsBatch() {
   const batchItems = Array.from(pendingGoogleSheetsBatch.values());
   pendingGoogleSheetsBatch.clear();
 
+  if (!isSheetsEnabled()) {
+    const ids = batchItems.map((m) => String(m?.id || m?.recordId || "").trim()).filter(Boolean);
+    markPendingReconcile("sheets", "upsert", ids);
+    return;
+  }
+
   const targetUrl = normalizeTargetUrl(getConfiguredSheetsWebAppUrl());
   if (!targetUrl) return;
 
@@ -333,13 +340,14 @@ async function flushPendingGoogleSheetsBatch() {
   await runSerializedGoogleSheetsTask(async () => {
     const outcome = await postToGoogleSheetsWithRetry(targetUrl, payload, 3);
     if (!outcome.ok) {
+      const ids = batchItems.map((m) => String(m?.id || m?.recordId || "").trim()).filter(Boolean);
+      markPendingReconcile("sheets", "upsert", ids);
       console.warn(
         `[GoogleSheets Forward Push Notice]: Remote sheet reported: ${outcome.errorMessage || "unknown error"}`
       );
     } else {
-      // Apps Script v5.0 can assign a temporary CLAN-series ID on initial appendRow;
-      // a follow-up update pass locks the exact canonical Member ID into Column A.
-      if (Number(outcome.parsed?.added || 0) > 0) {
+      // Only run a follow-up canonical ID lock pass if Apps Script did not confirm canonical ID preservation
+      if (Number(outcome.parsed?.added || 0) > 0 && outcome.parsed?.canonicalIdsPreserved !== true) {
         await postToGoogleSheetsWithRetry(targetUrl, payload, 2);
       }
       console.log(
@@ -353,6 +361,13 @@ export async function syncMemberToGoogleSheets(members: any | any[]) {
   if (!members) return;
   try {
     const list = Array.isArray(members) ? members : [members];
+    if (!isSheetsEnabled()) {
+      const ids = list
+        .map((item) => (item && typeof item === "object" ? String(item.id || item.recordId || "").trim() : ""))
+        .filter(Boolean);
+      if (ids.length > 0) markPendingReconcile("sheets", "upsert", ids);
+      return;
+    }
     for (const item of list) {
       if (!item || typeof item !== "object") continue;
       const formatted = formatMemberForSheets(item);
@@ -385,13 +400,21 @@ export async function flushGoogleSheetsQueueNow() {
 }
 
 export async function syncMemberToGoogleSheetsImmediate(
-  members: any | any[]
-): Promise<{ ok: boolean; status: number; errorMessage?: string; parsed?: any; count: number }> {
+  members: any | any[],
+  options?: { force?: boolean }
+): Promise<{ ok: boolean; deferred?: boolean; status: number; errorMessage?: string; parsed?: any; count: number }> {
   if (!members) {
     return { ok: false, status: 0, errorMessage: "No member payload supplied", count: 0 };
   }
   try {
     const rawList = Array.isArray(members) ? members : [members];
+    if (!options?.force && !isSheetsEnabled()) {
+      const ids = rawList
+        .map((item) => (item && typeof item === "object" ? String(item.id || item.recordId || "").trim() : ""))
+        .filter(Boolean);
+      if (ids.length > 0) markPendingReconcile("sheets", "upsert", ids);
+      return { ok: true, deferred: true, status: 200, count: rawList.length };
+    }
     const formattedList: any[] = [];
     const seenKeys = new Set<string>();
 
@@ -423,13 +446,14 @@ export async function syncMemberToGoogleSheetsImmediate(
     const outcome = await runSerializedGoogleSheetsTask(async () => {
       const res = await postToGoogleSheetsWithRetry(targetUrl, payload, 3);
       if (!res.ok) {
+        const failedIds = formattedList.map((m) => String(m.id || m.recordId || "").trim()).filter(Boolean);
+        markPendingReconcile("sheets", "upsert", failedIds);
         console.warn(
           `[GoogleSheets Immediate Sync Notice]: Remote sheet reported: ${res.errorMessage || "unknown error"}`
         );
       } else {
-        // Apps Script v5.0 can assign a temporary CLAN-series ID on initial appendRow;
-        // an immediate follow-up update pass locks our exact canonical Member ID into Column A.
-        if (Number(res.parsed?.added || 0) > 0) {
+        // Only run a follow-up canonical ID lock pass if Apps Script did not confirm canonical ID preservation
+        if (Number(res.parsed?.added || 0) > 0 && res.parsed?.canonicalIdsPreserved !== true) {
           await postToGoogleSheetsWithRetry(targetUrl, payload, 2);
         }
         console.log(
@@ -551,17 +575,23 @@ export function buildPerMemberDeletePayloads(deletedMembers: any[]): {
 
 export async function syncDeletionToGoogleSheets(
   deletedMembers: any[],
-  onConfirmed?: (confirmedIds: string[]) => void
-): Promise<{ ok: boolean; deletedCount?: number; errorMessage?: string }> {
+  onConfirmed?: (confirmedIds: string[]) => void,
+  options?: { force?: boolean }
+): Promise<{ ok: boolean; deferred?: boolean; deletedCount?: number; errorMessage?: string }> {
   if (!Array.isArray(deletedMembers) || deletedMembers.length === 0) {
     return { ok: true, deletedCount: 0 };
   }
   try {
-    const targetUrl = normalizeTargetUrl(getConfiguredSheetsWebAppUrl());
-    if (!targetUrl) return { ok: false, errorMessage: "No webAppUrl configured" };
-
     const { perMemberPayloads, uniqueIds, confirmedRecordIds } = buildPerMemberDeletePayloads(deletedMembers);
     if (perMemberPayloads.length === 0) return { ok: true, deletedCount: 0 };
+
+    if (!options?.force && !isSheetsEnabled()) {
+      markPendingReconcile("sheets", "delete", confirmedRecordIds.length > 0 ? confirmedRecordIds : uniqueIds);
+      return { ok: true, deferred: true, deletedCount: 0 };
+    }
+
+    const targetUrl = normalizeTargetUrl(getConfiguredSheetsWebAppUrl());
+    if (!targetUrl) return { ok: false, errorMessage: "No webAppUrl configured" };
 
     return await runSerializedGoogleSheetsTask(async () => {
       // Send array of per-member delete objects so Apps Script doPost matches every member by ID, Clan No, Email, AND First/Last/Single Name

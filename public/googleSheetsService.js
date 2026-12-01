@@ -834,6 +834,9 @@
 
     // 13. Sync Sheet Edits to App Instantly (Zero Duplicates & Change-Triggered Only)
     syncSheetToApp: async function() {
+      if (typeof window !== 'undefined' && typeof window.isSheetsAutoSyncPaused === 'function' && window.isSheetsAutoSyncPaused()) {
+        return { success: true, skipped: true, reason: "paused" };
+      }
       var sheetId = this.getConnectedSheetId();
       if (!sheetId) return null;
       try {
@@ -873,9 +876,15 @@
 
     startAutoSync: function(intervalMs) {
       if (this._autoSyncTimer) return;
-      var syncInterval = intervalMs || 300000; // 5 minutes default
+      // On Express-hosted origins, the backend server is the single Google Sheets sync hub
+      if (typeof window !== 'undefined' && window.location && window.location.hostname && !window.location.hostname.includes('github.io')) {
+        return;
+      }
+      var syncInterval = Math.max(180000, intervalMs || 300000); // Minimum 3 minutes
       var self = this;
       this._autoSyncTimer = setInterval(function() {
+        if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+        if (typeof window !== 'undefined' && typeof window.isSheetsAutoSyncPaused === 'function' && window.isSheetsAutoSyncPaused()) return;
         if (self.getConnectedSheetId()) {
           self.syncSheetToApp();
         }

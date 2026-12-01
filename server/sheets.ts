@@ -7,32 +7,94 @@ import {
   normalizeTargetUrl,
   hasPendingGoogleSheetsSync,
   syncMemberToGoogleSheets,
+  syncMemberToGoogleSheetsImmediate,
+  syncDeletionToGoogleSheets,
   generateMemberId,
 } from "./sheetsQueue";
+import {
+  isSheetsEnabled,
+  getSyncModeState,
+  clearPendingReconcile,
+} from "./syncMode";
 
 let lastSheetSyncSignature = "";
+let lastSuccessfulSheetPollAt = 0;
+let consecutiveSheetPollFailures = 0;
 const recentlyWrittenBackKeyMap = new Map<string, number>();
 let initialSheetSyncPromise: Promise<any> | null = null;
 let initialSheetSyncCompleted = false;
+let inFlightSheetSyncPromise: Promise<any> | null = null;
+let lastRemoteClientActivityAt = 0;
+
+export function markRemoteClientActivity() {
+  lastRemoteClientActivityAt = Date.now();
+}
+
+function hasActiveRemoteClients(): boolean {
+  if (syncManager.getActiveClientCount() > 0) return true;
+  return lastRemoteClientActivityAt > 0 && (Date.now() - lastRemoteClientActivityAt) < 90000;
+}
 
 function normalizeCanonicalIdKey(val: string): string {
   return String(val || "").trim().replace(/\s+/g, "-").toLowerCase();
 }
 
+function runDeduplicatedSheetSync(force: boolean = false): Promise<any> {
+  if (!isSheetsEnabled()) {
+    initialSheetSyncCompleted = true;
+    return Promise.resolve({ skipped: true, reason: "sheets_paused" });
+  }
+  if (inFlightSheetSyncPromise) {
+    return inFlightSheetSyncPromise;
+  }
+  inFlightSheetSyncPromise = serverSyncSheetToApp({ force })
+    .catch((err) => ({ skipped: true, error: String(err?.message || err) }))
+    .finally(() => {
+      initialSheetSyncCompleted = true;
+      inFlightSheetSyncPromise = null;
+    });
+  return inFlightSheetSyncPromise;
+}
+
 export function triggerInitialSheetSync(): Promise<any> {
+  if (!isSheetsEnabled()) {
+    initialSheetSyncCompleted = true;
+    return Promise.resolve({ skipped: true, reason: "sheets_paused" });
+  }
   if (!initialSheetSyncPromise) {
-    initialSheetSyncPromise = serverSyncSheetToApp({ force: true })
-      .catch((err) => ({ skipped: true, error: String(err?.message || err) }))
-      .finally(() => {
-        initialSheetSyncCompleted = true;
-      });
+    initialSheetSyncPromise = runDeduplicatedSheetSync(true);
   }
   return initialSheetSyncPromise;
 }
 
 export async function ensureInitialSheetSync(maxWaitMs = 4500): Promise<void> {
-  if (initialSheetSyncCompleted) return;
+  if (initialSheetSyncCompleted || !isSheetsEnabled()) return;
   const syncPromise = triggerInitialSheetSync();
+  try {
+    await Promise.race([
+      syncPromise,
+      new Promise((resolve) => setTimeout(resolve, maxWaitMs)),
+    ]);
+  } catch (e) {}
+}
+
+/**
+ * Ensures any remote browser loading /api/members automatically receives fresh Google Sheets
+ * additions, edits, and deletions without requiring anyone to click "Sync & Import from Sheet".
+ * Concurrent requests share one single in-flight Google Sheet read to avoid redundant bandwidth.
+ */
+export async function ensureFreshSheetSync(maxWaitMs = 4500, staleThresholdMs = 10000): Promise<void> {
+  if (!isSheetsEnabled()) return;
+  markRemoteClientActivity();
+  const now = Date.now();
+  const isStale = !initialSheetSyncCompleted || lastSuccessfulSheetPollAt === 0 || (now - lastSuccessfulSheetPollAt) > staleThresholdMs;
+  if (!isStale && !inFlightSheetSyncPromise) return;
+  if (hasPendingGoogleSheetsSync()) return;
+
+  const syncPromise = !initialSheetSyncCompleted
+    ? triggerInitialSheetSync()
+    : runDeduplicatedSheetSync(false);
+
   try {
     await Promise.race([
       syncPromise,
@@ -248,9 +310,14 @@ export function resetSheetSyncSignature() {
   lastSheetSyncSignature = "";
 }
 
-export async function serverSyncSheetToApp(options?: { force?: boolean; targetUrlOverride?: string }) {
+export async function serverSyncSheetToApp(options?: { force?: boolean; targetUrlOverride?: string; skipAutoPurge?: boolean }) {
   const force = Boolean(options?.force);
   try {
+    // Respect Admin pause state for Google Sheets database (0 network traffic & zero Firestore conflicts when paused)
+    if (!force && !isSheetsEnabled()) {
+      return { skipped: true, reason: "sheets_paused" };
+    }
+
     // Prevent Sheet -> App background sync from racing with an active or recently completed App -> Sheet push/delete
     if (!force && hasPendingGoogleSheetsSync()) {
       return { skipped: true, reason: "pending_outbound_sync" };
@@ -399,16 +466,20 @@ export async function serverSyncSheetToApp(options?: { force?: boolean; targetUr
 
     // Signature check: skip redundant writes when nothing changed AND no IDs need write-back
     const hash = crypto.createHash("sha256").update(JSON.stringify(validMembers)).digest("hex");
+    lastSuccessfulSheetPollAt = Date.now();
+    consecutiveSheetPollFailures = 0;
     if (!force && hash === lastSheetSyncSignature && rowsNeedingIdWriteback.length === 0) {
       return { skipped: true, reason: "unchanged" };
     }
 
-    // 1. Detect members removed/deleted from the Google Sheet (with 60-second grace period for freshly added/edited App members!)
+    // 1. Detect members removed/deleted from the Google Sheet (with 60-second grace period AND lossless protection when catch-up reconciliation is pending!)
     let deletedFromSheetCount = 0;
     const deletedFromSheet: ClanMemberRecord[] = [];
     const NEW_MEMBER_GRACE_MS = 60000;
+    const modeState = getSyncModeState();
+    const allowAutoPurge = !options?.skipAutoPurge && !modeState.pendingReconcileToSheets;
 
-    if (currentActiveMembers.length > 0 && validMembers.length > 0) {
+    if (allowAutoPurge && currentActiveMembers.length > 0 && validMembers.length > 0) {
       const sheetIdentSet = new Set<string>();
       validMembers.forEach((m) => {
         if (m.id) {
@@ -535,16 +606,34 @@ export async function serverSyncSheetToApp(options?: { force?: boolean; targetUr
     const hasMutations = result.added > 0 || result.updated > 0 || deletedFromSheetCount > 0;
     if (hasMutations) {
       const allActiveNow = await dbEngine.getMembers(false);
+      const broadcastTs = new Date().toISOString();
       syncManager.broadcast("doc_change", {
         action: "SET",
         collection: "members",
+        source: "google_sheets_autosync",
+        added: result.added,
+        updated: result.updated,
+        deleted: deletedFromSheetCount,
         records: allActiveNow,
-        timestamp: new Date().toISOString(),
+        count: allActiveNow.length,
+        timestamp: broadcastTs,
+      });
+      syncManager.broadcast("sync_pulse", {
+        action: "SHEET_AUTOSYNC_MUTATION",
+        source: "google_sheets_autosync",
+        added: result.added,
+        updated: result.updated,
+        deleted: deletedFromSheetCount,
+        count: allActiveNow.length,
+        timestamp: broadcastTs,
       });
       console.log(
         `[ServerSync] Synced ${result.added} new, ${result.updated} updated, ${deletedFromSheetCount} deleted. Total active members: ${allActiveNow.length}.`
       );
     }
+
+    lastSuccessfulSheetPollAt = Date.now();
+    consecutiveSheetPollFailures = 0;
 
     return {
       skipped: false,
@@ -554,24 +643,143 @@ export async function serverSyncSheetToApp(options?: { force?: boolean; targetUr
       idsWrittenBack: rowsNeedingIdWriteback.length,
     };
   } catch (e) {
+    consecutiveSheetPollFailures++;
     console.warn("[ServerSync] Background sync notice:", (e as any)?.message || e);
     return { skipped: true, error: (e as any)?.message || String(e) };
   }
 }
 
-// Continuous 15-second background sync loop for responsive two-way Google Sheets sync
-let isServerSheetSyncActive = false;
-const sheetSyncTimer = setInterval(async () => {
-  if (isServerSheetSyncActive) return;
-  isServerSheetSyncActive = true;
+// Lossless catch-up reconciliation when Google Sheets is switched back ON after being paused:
+// 1) Push any members added/edited while Sheets was paused UP to Google Sheets FIRST (so Sheet sync never deletes or overwrites them!)
+// 2) Push any deletions made while Sheets was paused UP to Google Sheets
+// 3) Pull any changes made directly in Google Sheets back into the app & Firestore
+export async function reconcileSheetsOnResume(): Promise<{
+  ok: boolean;
+  pushedUpserts: number;
+  pushedDeletes: number;
+  pulledAdded: number;
+  pulledUpdated: number;
+  pulledDeleted: number;
+}> {
+  const modeState = getSyncModeState();
+  let pushedUpserts = 0;
+  let pushedDeletes = 0;
+
   try {
-    await serverSyncSheetToApp();
-  } catch (err) {
-    // quiet catch
-  } finally {
-    isServerSheetSyncActive = false;
+    const activeMembers = await dbEngine.getMembers(false);
+    const pendingUpsertSet = new Set(modeState.pendingSheetMemberIds);
+    const disabledAtMs = modeState.lastSheetsDisabledAt ? Date.parse(modeState.lastSheetsDisabledAt) : 0;
+
+    // Collect records explicitly dirtied while paused OR modified after Sheets was paused
+    const toPush = activeMembers.filter((m) => {
+      const mId = String(m.id || m.recordId || "").trim();
+      if (mId && pendingUpsertSet.has(mId)) return true;
+      if (disabledAtMs > 0) {
+        const modBy = String(m.lastModifiedBy || "").toLowerCase();
+        const isHumanEdit = modBy !== "server_autosync" && modBy !== "google_sheets_sync" && modBy !== "google_sheets_autosync";
+        const updMs = m.updatedAt ? Date.parse(m.updatedAt) : 0;
+        const crtMs = m.createdAt ? Date.parse(m.createdAt) : 0;
+        if (isHumanEdit && Math.max(updMs || 0, crtMs || 0) >= disabledAtMs - 15000) return true;
+      }
+      return false;
+    });
+
+    if (toPush.length > 0) {
+      const pushRes = await syncMemberToGoogleSheetsImmediate(toPush, { force: true });
+      if (pushRes.ok) pushedUpserts = toPush.length;
+    }
+
+    if (modeState.pendingSheetDeletedIds.length > 0) {
+      const delPayloads = modeState.pendingSheetDeletedIds.map((id) => ({ id, recordId: id }));
+      const delRes = await syncDeletionToGoogleSheets(delPayloads, markDeletionConfirmedOnSheet, { force: true });
+      if (delRes.ok) pushedDeletes = delPayloads.length;
+    }
+
+    clearPendingReconcile("sheets");
+    lastSheetSyncSignature = "";
+    // Pull any external Google Sheet edits without destructive auto-purge on the very first resume pass
+    const pullRes: any = await serverSyncSheetToApp({ force: true, skipAutoPurge: true });
+
+    return {
+      ok: true,
+      pushedUpserts,
+      pushedDeletes,
+      pulledAdded: Number(pullRes?.added || 0),
+      pulledUpdated: Number(pullRes?.updated || 0),
+      pulledDeleted: Number(pullRes?.deleted || 0),
+    };
+  } catch (err: any) {
+    console.warn("[reconcileSheetsOnResume] Notice:", err?.message || err);
+    return {
+      ok: false,
+      pushedUpserts,
+      pushedDeletes,
+      pulledAdded: 0,
+      pulledUpdated: 0,
+      pulledDeleted: 0,
+    };
   }
-}, 15000);
-if (typeof sheetSyncTimer.unref === "function") {
-  sheetSyncTimer.unref();
 }
+
+// Adaptive, data-conserving background Google Sheets loop:
+// - 0 network traffic when Sheets is paused OR when 0 browsers are active
+// - 12s cadence when browsers are active (via SSE/WS OR recent /api/db/pulse) so Sheet edits appear automatically across all browsers
+// - Exponential backoff (12s -> 24s -> 48s -> 96s -> 180s cap) on transient failures
+let isServerSheetSyncActive = false;
+let adaptiveSheetPollTimer: NodeJS.Timeout | null = null;
+
+function computeNextPollDelayMs(): number {
+  if (!isSheetsEnabled() || !hasActiveRemoteClients()) {
+    return 12000; // Lightweight in-memory idle check only — zero network I/O
+  }
+  const baseMs = 12000;
+  if (consecutiveSheetPollFailures <= 0) return baseMs;
+  return Math.min(180000, baseMs * Math.pow(2, Math.min(consecutiveSheetPollFailures, 4)));
+}
+
+function scheduleNextSheetPoll() {
+  if (adaptiveSheetPollTimer) clearTimeout(adaptiveSheetPollTimer);
+  const delayMs = computeNextPollDelayMs();
+  adaptiveSheetPollTimer = setTimeout(async () => {
+    adaptiveSheetPollTimer = null;
+    if (!isServerSheetSyncActive && isSheetsEnabled() && hasActiveRemoteClients()) {
+      isServerSheetSyncActive = true;
+      try {
+        const out: any = await runDeduplicatedSheetSync(false);
+        if (out && out.skipped && (out.reason === "fetch_failed" || String(out.reason || "").startsWith("http_"))) {
+          consecutiveSheetPollFailures++;
+        } else if (out && !out.error) {
+          consecutiveSheetPollFailures = 0;
+          if (!out.skipped || out.reason === "unchanged") {
+            lastSuccessfulSheetPollAt = Date.now();
+          }
+        }
+      } catch (err) {
+        consecutiveSheetPollFailures++;
+      } finally {
+        isServerSheetSyncActive = false;
+      }
+    }
+    scheduleNextSheetPoll();
+  }, delayMs);
+  if (typeof adaptiveSheetPollTimer.unref === "function") {
+    adaptiveSheetPollTimer.unref();
+  }
+}
+
+// Triggered automatically when any remote browser connects after >10s since last Sheet check
+syncManager.setOnClientConnected(() => {
+  markRemoteClientActivity();
+  if (!isSheetsEnabled() || isServerSheetSyncActive) return;
+  const elapsed = Date.now() - lastSuccessfulSheetPollAt;
+  if (elapsed > 10000) {
+    isServerSheetSyncActive = true;
+    runDeduplicatedSheetSync(false)
+      .catch(() => {})
+      .finally(() => {
+        isServerSheetSyncActive = false;
+      });
+  }
+});
+
+scheduleNextSheetPoll();

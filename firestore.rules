@@ -341,7 +341,7 @@ service cloud.firestore {
     }
 
     match /settings/{docId} {
-      allow get: if isValidId(docId) && isSignedIn();
+      allow get: if isValidId(docId) && isEditorOrAdmin();
       allow list: if false;
       allow create, update, delete: if isValidId(docId) && isAdmin();
     }
