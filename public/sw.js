@@ -1,4 +1,4 @@
-const CACHE_VERSION = "siaramaina-pwa-v3";
+const CACHE_VERSION = "siaramaina-pwa-v15";
 const STATIC_CACHE = `${CACHE_VERSION}-static`;
 const DATA_CACHE = `${CACHE_VERSION}-data`;
 
@@ -6,13 +6,8 @@ const PRECACHE_URLS = [
   "/manifest.json",
   "/icon.svg",
   "/siaramaina-logo.png",
-  "/pwa-192x192.png",
-  "/pwa-512x512.png",
-  "/apple-touch-icon.png",
   "/branchStructure.js",
   "/googleSheetsService.js",
-  "/tree-views.js",
-  "/family-tree-styles.js",
   "/appEnhancements.js"
 ];
 
@@ -82,6 +77,7 @@ self.addEventListener("fetch", (event) => {
   // Only cache unauthenticated (Viewer-redacted) responses so role transitions never mix cached headers/PII
   if (url.pathname === "/api/members") {
     const hasAuthHeader = Boolean(req.headers.get("authorization") || req.headers.get("x-firebase-id-token"));
+    const isFreshQuery = url.searchParams.has("fresh");
     event.respondWith(
       fetch(req, { cache: "no-store" })
         .then((networkRes) => {
@@ -94,7 +90,7 @@ self.addEventListener("fetch", (event) => {
           }
           return networkRes;
         })
-        .catch(() => caches.match("/api/members"))
+        .catch(() => (isFreshQuery ? Promise.reject(new Error("Offline during fresh fetch")) : caches.match("/api/members")))
     );
     return;
   }

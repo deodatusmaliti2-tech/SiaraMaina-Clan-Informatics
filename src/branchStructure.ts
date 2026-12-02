@@ -1235,7 +1235,7 @@ export function openBranchStructureModal(editBranchId: string | null = null, def
   }
 
   modal.classList.add("open");
-  if (nameInput) setTimeout(() => nameInput.focus(), 40);
+  if (nameInput) setTimeout(() => { try { nameInput.focus({ preventScroll: true }); } catch (_fErr) { nameInput.focus(); } }, 40);
 }
 
 export async function saveBranchStructureForm(event?: Event) {
@@ -1469,7 +1469,7 @@ function initBranchStructureEngine() {
     renderBranchStructureWorkspace();
     const input = document.getElementById("bsSearchInput") as HTMLInputElement | null;
     if (input) {
-      input.focus();
+      try { input.focus({ preventScroll: true }); } catch (_fErr) { input.focus(); }
       input.setSelectionRange(input.value.length, input.value.length);
     }
   };

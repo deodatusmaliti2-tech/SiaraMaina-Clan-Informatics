@@ -369,14 +369,105 @@ app.use((req, res, next) => {
   next();
 });
 
+// Pre-compressed + ETag static text asset middleware for public/ and dist/
+const STATIC_COMPRESS_MIME: Record<string, string> = {
+  ".js": "application/javascript; charset=utf-8",
+  ".mjs": "application/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".svg": "image/svg+xml; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".txt": "text/plain; charset=utf-8",
+  ".csv": "text/csv; charset=utf-8",
+};
+interface StaticCompressedEntry {
+  mtimeMs: number;
+  etag: string;
+  contentType: string;
+  raw: Buffer;
+  gzip: Buffer;
+}
+const staticCompressedCache = new Map<string, StaticCompressedEntry>();
+
+function createCompressedStaticMiddleware(rootDir: string, fixedRelPath?: string) {
+  const resolvedRoot = path.resolve(rootDir);
+  return (req: express.Request, res: express.Response, next: express.NextFunction) => {
+    if (req.method !== "GET" && req.method !== "HEAD") return next();
+    const rawUrlPath = fixedRelPath || decodeURIComponent(req.path || "/");
+    if (!rawUrlPath || rawUrlPath === "/" || rawUrlPath.includes("..")) return next();
+    const ext = path.extname(rawUrlPath).toLowerCase();
+    const contentType = STATIC_COMPRESS_MIME[ext];
+    if (!contentType) return next();
+
+    const fullPath = path.resolve(resolvedRoot, rawUrlPath.replace(/^\/+/, ""));
+    if (!fullPath.startsWith(resolvedRoot + path.sep)) return next();
+
+    try {
+      const stat = fs.statSync(fullPath);
+      if (!stat.isFile() || stat.size > 4 * 1024 * 1024) return next();
+
+      let entry = staticCompressedCache.get(fullPath);
+      if (!entry || entry.mtimeMs !== stat.mtimeMs) {
+        const raw = fs.readFileSync(fullPath);
+        const etag = `"st-${crypto.createHash("sha1").update(raw).digest("hex").slice(0, 16)}"`;
+        const gzip = zlib.gzipSync(raw, { level: 6 });
+        entry = { mtimeMs: stat.mtimeMs, etag, contentType, raw, gzip };
+        if (staticCompressedCache.size > 64) {
+          const oldestKey = staticCompressedCache.keys().next().value;
+          if (oldestKey) staticCompressedCache.delete(oldestKey);
+        }
+        staticCompressedCache.set(fullPath, entry);
+      }
+
+      const normPath = rawUrlPath.toLowerCase();
+      if (normPath === "/manifest.json") {
+        res.setHeader("Content-Type", "application/manifest+json; charset=utf-8");
+        res.setHeader("Cache-Control", "no-cache");
+      } else if (normPath === "/sw.js") {
+        res.setHeader("Content-Type", entry.contentType);
+        res.setHeader("Cache-Control", "no-cache");
+      } else if (normPath.startsWith("/assets/")) {
+        res.setHeader("Content-Type", entry.contentType);
+        res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+      } else {
+        res.setHeader("Content-Type", entry.contentType);
+        res.setHeader("Cache-Control", "public, max-age=300, stale-while-revalidate=86400");
+      }
+
+      res.setHeader("ETag", entry.etag);
+      res.setHeader("Vary", "Accept-Encoding");
+
+      const ifNoneMatch = String(req.headers["if-none-match"] || "").trim();
+      if (ifNoneMatch && (ifNoneMatch === entry.etag || ifNoneMatch === `W/${entry.etag}`)) {
+        return res.status(304).end();
+      }
+
+      const acceptEncoding = String(req.headers["accept-encoding"] || "");
+      const useGzip = /\bgzip\b/i.test(acceptEncoding) && entry.gzip.length < entry.raw.length;
+      if (useGzip) {
+        res.setHeader("Content-Encoding", "gzip");
+        res.setHeader("Content-Length", String(entry.gzip.length));
+        return req.method === "HEAD" ? res.status(200).end() : res.status(200).end(entry.gzip);
+      }
+      res.setHeader("Content-Length", String(entry.raw.length));
+      return req.method === "HEAD" ? res.status(200).end() : res.status(200).end(entry.raw);
+    } catch {
+      return next();
+    }
+  };
+}
+
 const publicPath = path.join(process.cwd(), "public");
 if (fs.existsSync(publicPath)) {
-  app.use(express.static(publicPath, { dotfiles: "deny" }));
+  app.use(createCompressedStaticMiddleware(publicPath));
+  app.use(express.static(publicPath, { dotfiles: "deny", maxAge: "1d" }));
 }
 const distPath = path.join(process.cwd(), "dist");
 if (fs.existsSync(distPath)) {
-  app.use(express.static(distPath, { dotfiles: "deny" }));
+  app.use(createCompressedStaticMiddleware(distPath));
+  app.use(express.static(distPath, { dotfiles: "deny", maxAge: "1d" }));
 }
+
+app.get("/src/api.js", createCompressedStaticMiddleware(path.join(process.cwd(), "src"), "/api.js"));
 
 app.get("*", (req, res) => {
   if (req.path.startsWith("/api")) {

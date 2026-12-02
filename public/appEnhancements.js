@@ -166,10 +166,10 @@
     setTimeout(function () {
       try {
         if (req.mode === "prompt" && inputEl) {
-          inputEl.focus();
+          try { inputEl.focus({ preventScroll: true }); } catch (_fErr) { inputEl.focus(); }
           inputEl.select();
         } else if (okBtn) {
-          okBtn.focus();
+          try { okBtn.focus({ preventScroll: true }); } catch (_fErr) { okBtn.focus(); }
         }
       } catch (_e) {}
     }, 30);
@@ -348,21 +348,16 @@
     }
 
     var onMobileOrTablet = isMobileOrTablet();
+    var isTabletOrMobileViewport = onMobileOrTablet || (typeof window !== "undefined" && window.innerWidth <= 1024);
 
-    // Header / Menu Install Button (always available on PC when installable, and on ALL mobile/tablet browsers)
+    // Hide header/menu install button (including yellow "Install on iOS") on mobile, tablet, and iOS devices
     if (btn) {
-      if (deferredInstallPrompt) {
+      if (isTabletOrMobileViewport || isIosDevice()) {
+        btn.style.display = "none";
+      } else if (deferredInstallPrompt) {
         btn.style.display = "inline-flex";
         btn.innerHTML = "<span>📲</span><span>Install App</span>";
         btn.title = "One-tap install SiaraMaina Clan Informatics on your device";
-      } else if (isIosDevice()) {
-        btn.style.display = "inline-flex";
-        btn.innerHTML = "<span>📲</span><span>Install on iOS</span>";
-        btn.title = "Install SiaraMaina on your iPhone or iPad Home Screen";
-      } else if (onMobileOrTablet) {
-        btn.style.display = "inline-flex";
-        btn.innerHTML = "<span>📲</span><span>Install App</span>";
-        btn.title = "Install SiaraMaina on your phone or tablet Home Screen";
       } else {
         btn.style.display = "none";
       }
@@ -423,9 +418,11 @@
     syncInstallButtonVisibility();
   });
 
+  var _resizeSyncTimer = null;
   window.addEventListener("resize", function () {
-    syncInstallButtonVisibility();
-  });
+    if (_resizeSyncTimer) clearTimeout(_resizeSyncTimer);
+    _resizeSyncTimer = setTimeout(syncInstallButtonVisibility, 150);
+  }, { passive: true });
 
   window.addEventListener("appinstalled", function () {
     deferredInstallPrompt = null;
@@ -994,7 +991,6 @@
     registerPwaServiceWorker();
     syncInstallButtonVisibility();
     syncOfflineBanner();
-    window.fetchLiveDualDbStatus();
 
     // Hook into applyRemoteSyncMode so Dual-DB panels update live on SSE events
     if (typeof window.applyRemoteSyncMode === "function" && !window.applyRemoteSyncMode.__enhanced) {

@@ -5,7 +5,7 @@ import net from "net";
 import path from "path";
 import fs from "fs";
 import { execSync } from "child_process";
-import { dbEngine, ClanMemberRecord, firebaseAppletConfig, markDeletionConfirmedOnSheet } from "./db";
+import { dbEngine, ClanMemberRecord, firebaseAppletConfig, markDeletionConfirmedOnSheet, getDeletedRegistry } from "./db";
 import { runWithFirebaseToken, getRequestFirebaseIdToken } from "./firestoreRest";
 import { syncManager, sanitizeMemberForViewer } from "./sync";
 import {
@@ -21,7 +21,19 @@ import {
 } from "./auth";
 import { metricsEngine } from "./metrics";
 import { serverSyncSheetToApp, ensureInitialSheetSync, ensureFreshSheetSync, markRemoteClientActivity, resetSheetSyncSignature, reconcileSheetsOnResume } from "./sheets";
-import { getPublicSyncMode, getSyncModeState, setSyncMode, isFirestoreEnabled, isSheetsEnabled } from "./syncMode";
+import {
+  getPublicSyncMode,
+  getSyncModeState,
+  setSyncMode,
+  isFirestoreEnabled,
+  isSheetsEnabled,
+  isAuthoritativeSheetReady,
+  addMembersToAuthoritativeSheetSnapshot,
+  removeIdsFromAuthoritativeSheetSnapshot,
+  recordSheetSeenMembers,
+  removeIdsFromSheetSeen,
+  getSheetSeenIdentList,
+} from "./syncMode";
 import {
   DEFAULT_SHEETS_WEB_APP_URL as QUEUE_DEFAULT_SHEETS_URL,
   normalizeTargetUrl,
@@ -46,6 +58,20 @@ export const spreadsheetConfigFile = path.resolve(process.cwd(), "data/spreadshe
 export const DEFAULT_SHEETS_WEB_APP_URL = QUEUE_DEFAULT_SHEETS_URL;
 
 export const apiRouter = express.Router();
+
+// Automatically mirror genuinely newer Cloud Firestore edits from other hosts back into Google Sheets
+dbEngine.setOnNewerFirestoreRecordsCb((newerRecs) => {
+  if (!Array.isArray(newerRecs) || newerRecs.length === 0) return;
+  addMembersToAuthoritativeSheetSnapshot(newerRecs);
+  resetSheetSyncSignature();
+  syncMemberToGoogleSheetsImmediate(newerRecs)
+    .then((res) => {
+      if (res.ok && !res.deferred) {
+        recordSheetSeenMembers(newerRecs);
+      }
+    })
+    .catch(() => {});
+});
 
 function isPrivilegedStaffUser(user: any): boolean {
   if (!user || typeof user !== "object") return false;
@@ -187,8 +213,15 @@ function computeMembersDataHash(activeMembers: any[], includePrivateFields: bool
 apiRouter.get(["/db/handshake", "/db/pulse"], async (req: Request, res: Response) => {
   try {
     markRemoteClientActivity();
+    const remoteModeCheck = await dbEngine.pullSyncModeFromFirestoreIfStale().catch(() => ({ changed: false, syncMode: getPublicSyncMode() }));
+    if (remoteModeCheck.changed) {
+      syncManager.broadcast("sync_mode_changed", {
+        ...remoteModeCheck.syncMode,
+        timestamp: new Date().toISOString(),
+      });
+    }
     if (isSheetsEnabled()) {
-      await ensureFreshSheetSync(3500, 10000);
+      await ensureFreshSheetSync(isAuthoritativeSheetReady() ? 5500 : 8500, 5000);
     }
     const [caller, activeMembers] = await Promise.all([
       authenticateRequest(req).catch(() => null),
@@ -198,6 +231,7 @@ apiRouter.get(["/db/handshake", "/db/pulse"], async (req: Request, res: Response
     const isStaff = isPrivilegedStaffUser(caller);
     const dataHash = computeMembersDataHash(activeMembers, isStaff);
     const syncMode = getPublicSyncMode();
+    const authoritativeSheetSync = isSheetsEnabled() && isAuthoritativeSheetReady();
 
     res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
     res.setHeader("Pragma", "no-cache");
@@ -209,6 +243,7 @@ apiRouter.get(["/db/handshake", "/db/pulse"], async (req: Request, res: Response
         dataHash,
         version: dataHash,
         syncMode,
+        authoritativeSheetSync,
         handshakeTime: new Date().toISOString(),
         timestamp: new Date().toISOString(),
       });
@@ -224,6 +259,7 @@ apiRouter.get(["/db/handshake", "/db/pulse"], async (req: Request, res: Response
       dataHash,
       version: dataHash,
       syncMode,
+      authoritativeSheetSync,
       recycleBinCount: stats.recycleBinCount,
       totalUsers: stats.totalUsers,
       approvedUsers: stats.approvedUsers,
@@ -239,6 +275,13 @@ apiRouter.get(["/db/handshake", "/db/pulse"], async (req: Request, res: Response
 
 // Unified Dual-Database Operating Mode Endpoints (Firestore DB & Google Sheets DB)
 apiRouter.get("/sync/mode", async (req: Request, res: Response) => {
+  const remoteModeCheck = await dbEngine.pullSyncModeFromFirestoreIfStale().catch(() => ({ changed: false, syncMode: getPublicSyncMode() }));
+  if (remoteModeCheck.changed) {
+    syncManager.broadcast("sync_mode_changed", {
+      ...remoteModeCheck.syncMode,
+      timestamp: new Date().toISOString(),
+    });
+  }
   const caller = await authenticateRequest(req).catch(() => null);
   const isStaff = isPrivilegedStaffUser(caller);
   res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
@@ -266,6 +309,15 @@ apiRouter.post("/sync/mode", requireAdmin, async (req: Request, res: Response) =
 
     const transition = setSyncMode(partial, user?.email || "admin");
     const currentMode = getPublicSyncMode();
+
+    // Persist global sync mode to Cloud Firestore so ALL Cloud Run instances & static browsers stay synchronized
+    await dbEngine.saveSyncModeToFirestore({
+      firestoreEnabled: currentMode.firestoreEnabled,
+      sheetsEnabled: currentMode.sheetsEnabled,
+      modeLabel: currentMode.modeLabel,
+      updatedAt: currentMode.updatedAt,
+      updatedBy: user?.email || "admin",
+    }).catch(() => {});
 
     // Immediately broadcast mode change to ALL connected remote browsers
     syncManager.broadcast("sync_mode_changed", {
@@ -592,23 +644,44 @@ apiRouter.delete("/auth/users/:uid", requireAdmin, async (req: Request, res: Res
 apiRouter.get(["/members", "/db/records", "/db/members"], async (req: Request, res: Response) => {
   try {
     markRemoteClientActivity();
+    const remoteModeCheck = await dbEngine.pullSyncModeFromFirestoreIfStale().catch(() => ({ changed: false, syncMode: getPublicSyncMode() }));
+    if (remoteModeCheck.changed) {
+      syncManager.broadcast("sync_mode_changed", {
+        ...remoteModeCheck.syncMode,
+        timestamp: new Date().toISOString(),
+      });
+    }
     const caller = await authenticateRequest(req).catch(() => null);
     const canViewPrivateFields = isPrivilegedStaffUser(caller);
 
-    if ((req.query.fresh === "1" || req.query.fresh === "true") && isSheetsEnabled()) {
+    const skipSheetPoll = req.query.skipSheet === "1" || req.query.skipSheet === "true";
+    if (!skipSheetPoll && (req.query.fresh === "1" || req.query.fresh === "true") && isSheetsEnabled()) {
       if (canViewPrivateFields) {
         await serverSyncSheetToApp({ force: true });
       } else {
-        await ensureFreshSheetSync(5000, 5000);
+        await ensureFreshSheetSync(9000, 1000);
       }
-    } else if (isSheetsEnabled()) {
-      await ensureFreshSheetSync(4500, 10000);
+    } else if (!skipSheetPoll && isSheetsEnabled()) {
+      await ensureFreshSheetSync(isAuthoritativeSheetReady() ? 6500 : 9000, 4000);
     }
-    scheduleAutoFirestoreReconcile(caller);
     const rawRecords = await dbEngine.getMembers(false);
+    scheduleAutoFirestoreReconcile(caller);
     const dataHash = computeMembersDataHash(rawRecords, canViewPrivateFields);
     const etag = `"${canViewPrivateFields ? "staff" : "viewer"}-${dataHash}"`;
     const syncMode = getPublicSyncMode();
+    const authoritativeSheetSync = isSheetsEnabled() && isAuthoritativeSheetReady();
+
+    // Non-PII recent deleted member IDs (last 24h, IDs only) so remote browsers never resurrect Sheet-deleted members
+    const cutoffMs = Date.now() - 24 * 60 * 60 * 1000;
+    const recentDeletedIds = getDeletedRegistry()
+      .filter((d) => {
+        if (!d || !d.id) return false;
+        const ts = d.deletedAt ? Date.parse(d.deletedAt) : 0;
+        return !ts || ts >= cutoffMs;
+      })
+      .map((d) => String(d.id).trim())
+      .filter(Boolean)
+      .slice(-200);
 
     res.setHeader("Cache-Control", "no-cache");
     res.setHeader("ETag", etag);
@@ -628,6 +701,9 @@ apiRouter.get(["/members", "/db/records", "/db/members"], async (req: Request, r
       count: records.length,
       dataHash,
       syncMode,
+      authoritativeSheetSync,
+      deletedIds: recentDeletedIds,
+      sheetSeenIds: getSheetSeenIdentList(),
       redacted: !canViewPrivateFields,
       members: records,
       records: records,
@@ -720,8 +796,15 @@ apiRouter.post("/members", requireEditorOrAdmin, async (req: Request, res: Respo
     if (Array.isArray(affectedSiblings) && affectedSiblings.length > 0) {
       newlyAffected.push(...affectedSiblings);
     }
+    addMembersToAuthoritativeSheetSnapshot(newlyAffected);
     resetSheetSyncSignature();
     const sheetResult = await syncMemberToGoogleSheetsImmediate(newlyAffected);
+    if (sheetResult.ok && !sheetResult.deferred) {
+      recordSheetSeenMembers(newlyAffected);
+    }
+    if (sheetResult.ok && !sheetResult.deferred) {
+      recordSheetSeenMembers(newlyAffected);
+    }
 
     res.json({
       success: true,
@@ -773,6 +856,11 @@ apiRouter.post(["/members/import", "/members/bulk"], requireEditorOrAdmin, async
     const result = await dbEngine.importMembersBatch(incomingList, authorEmail);
 
     const allActive = result.members || (await dbEngine.getMembers(false));
+    const mutatedMembers = Array.isArray(result.mutatedMembers) ? result.mutatedMembers : [];
+    if (mutatedMembers.length > 0) {
+      addMembersToAuthoritativeSheetSnapshot(mutatedMembers);
+      resetSheetSyncSignature();
+    }
 
     // Broadcast live to all open browsers so remote clients get instant live update!
     syncManager.broadcast("doc_change", {
@@ -790,11 +878,28 @@ apiRouter.post(["/members/import", "/members/bulk"], requireEditorOrAdmin, async
       timestamp: new Date().toISOString(),
     });
 
+    let sheetSynced = true;
+    let sheetDeferred = !isSheetsEnabled();
+    if (mutatedMembers.length > 0) {
+      if (mutatedMembers.length <= 40) {
+        const sheetRes = await syncMemberToGoogleSheetsImmediate(mutatedMembers);
+        sheetSynced = sheetRes.ok;
+        sheetDeferred = Boolean(sheetRes.deferred);
+        if (sheetRes.ok && !sheetRes.deferred) {
+          recordSheetSeenMembers(mutatedMembers);
+        }
+      } else {
+        syncMemberToGoogleSheets(mutatedMembers).catch(() => {});
+      }
+    }
+
     return res.json({
       success: true,
       added: result.added,
       updated: result.updated,
       total: allActive.length,
+      sheetSynced,
+      sheetDeferred,
       members: allActive,
       records: allActive,
       message: `Successfully imported ${result.added} new members, updated ${result.updated} members.`,
@@ -829,9 +934,15 @@ apiRouter.post("/db/sync/records", requireEditorOrAdmin, async (req: Request, re
     const result = await dbEngine.importMembersBatch(incomingList, authorEmail);
 
     const allActive = result.members || (await dbEngine.getMembers(false));
+    const mutatedMembers = Array.isArray(result.mutatedMembers) ? result.mutatedMembers : [];
 
-    // Broadcast live to open browsers ONLY if records were actually added or updated
+    // Broadcast live to open browsers & push to Google Sheets ONLY if records were actually added or updated
     if (result.added > 0 || result.updated > 0) {
+      if (mutatedMembers.length > 0) {
+        addMembersToAuthoritativeSheetSnapshot(mutatedMembers);
+        resetSheetSyncSignature();
+      }
+
       syncManager.broadcast("doc_change", {
         action: "SET",
         collection: "members",
@@ -848,11 +959,22 @@ apiRouter.post("/db/sync/records", requireEditorOrAdmin, async (req: Request, re
         updated: result.updated,
         timestamp: new Date().toISOString(),
       });
+
+      if (mutatedMembers.length > 0) {
+        if (mutatedMembers.length <= 40) {
+          const sheetRes = await syncMemberToGoogleSheetsImmediate(mutatedMembers);
+          if (sheetRes.ok && !sheetRes.deferred) {
+            recordSheetSeenMembers(mutatedMembers);
+          }
+        } else {
+          syncMemberToGoogleSheets(mutatedMembers).catch(() => {});
+        }
+      }
     }
 
     res.json({
       success: true,
-      message: `Successfully committed CSV import to Cloud Firestore: ${result.added} added, ${result.updated} updated.`,
+      message: `Successfully committed CSV import to Cloud Firestore & Google Sheets: ${result.added} added, ${result.updated} updated.`,
       added: result.added,
       updated: result.updated,
       count: allActive.length,
@@ -956,8 +1078,15 @@ apiRouter.put(["/members", "/members/:id"], requireEditorOrAdmin, async (req: Re
     });
 
     // Immediately persist updated member, bidirectional spouse, and affected siblings to Google Sheets
+    addMembersToAuthoritativeSheetSnapshot(recordsToSyncToSheet);
     resetSheetSyncSignature();
     const sheetResult = await syncMemberToGoogleSheetsImmediate(recordsToSyncToSheet);
+    if (sheetResult.ok && !sheetResult.deferred) {
+      recordSheetSeenMembers(recordsToSyncToSheet);
+    }
+    if (sheetResult.ok && !sheetResult.deferred) {
+      recordSheetSeenMembers(recordsToSyncToSheet);
+    }
 
     res.json({
       success: true,
@@ -1063,6 +1192,8 @@ apiRouter.delete(["/members/:id", "/members"], requireEditorOrAdmin, async (req:
         (req.body?.lastName as string) ||
         "",
     };
+    removeIdsFromAuthoritativeSheetSnapshot([id, recordToSync.clanMemberNumber].filter(Boolean));
+    resetSheetSyncSignature();
     const sheetOutcome = await syncDeletionToGoogleSheets([recordToSync], (confirmedIds) => {
       markDeletionConfirmedOnSheet(confirmedIds);
     });
@@ -1161,6 +1292,11 @@ apiRouter.post("/members/batch-delete", requireEditorOrAdmin, async (req: Reques
     }
 
     // Forward batch deletion to connected Google Sheet immediately via shared serialized queue
+    removeIdsFromAuthoritativeSheetSnapshot([
+      ...ids,
+      ...targetMembers.map((m) => String(m?.clanMemberNumber || "").trim()).filter(Boolean),
+    ]);
+    resetSheetSyncSignature();
     const sheetOutcome = await syncDeletionToGoogleSheets(targetMembers, (confirmedIds) => {
       markDeletionConfirmedOnSheet(confirmedIds);
     });
@@ -1240,6 +1376,9 @@ apiRouter.post("/recycle-bin/:id/restore", requireEditorOrAdmin, async (req: Req
     }
 
     const restored = await dbEngine.restoreMember(targetId, user.email);
+    removeIdsFromSheetSeen([String(targetId || ""), String(restored.clanMemberNumber || "")].filter(Boolean));
+    addMembersToAuthoritativeSheetSnapshot([restored]);
+    resetSheetSyncSignature();
     const allActive = await dbEngine.getMembers(false);
 
     syncManager.broadcast("doc_change", {
@@ -1253,10 +1392,17 @@ apiRouter.post("/recycle-bin/:id/restore", requireEditorOrAdmin, async (req: Req
       timestamp: new Date().toISOString(),
     });
 
+    const sheetResult = await syncMemberToGoogleSheetsImmediate([restored]);
+    if (sheetResult.ok && !sheetResult.deferred) {
+      recordSheetSeenMembers([restored]);
+    }
+
     res.json({
       success: true,
-      message: "Member restored successfully from Recycle Bin.",
+      message: "Member restored successfully from Recycle Bin and synchronized with databases.",
       member: restored,
+      sheetSynced: sheetResult.ok,
+      sheetDeferred: Boolean(sheetResult.deferred),
       count: allActive.length,
     });
   } catch (err: any) {
@@ -1291,6 +1437,11 @@ apiRouter.delete("/recycle-bin/:id/permanent", requireEditorOrAdmin, async (req:
 
     await dbEngine.permanentDeleteMember(targetId, user.email);
 
+    removeIdsFromAuthoritativeSheetSnapshot([
+      String(targetId || ""),
+      String(memberToPurge?.clanMemberNumber || "").trim(),
+    ].filter(Boolean));
+    resetSheetSyncSignature();
     await syncDeletionToGoogleSheets([memberToPurge || { id: targetId }], (confirmedIds) => {
       markDeletionConfirmedOnSheet(confirmedIds);
     });
@@ -2048,6 +2199,10 @@ apiRouter.post("/sheets/push", requireEditorOrAdmin, async (req: Request, res: R
       console.warn("[Sheets Push Proxy Notice]: Remote sheet reported:", outcome.errorMessage || "Remote sheet access issue");
       return res.json({ success: false, error: outcome.errorMessage || "Remote sheet access issue", data: outcome.parsed });
     }
+
+    const pushedArr = Array.isArray(payload) ? payload : [payload];
+    recordSheetSeenMembers(pushedArr);
+    addMembersToAuthoritativeSheetSnapshot(pushedArr);
 
     res.json({ success: true, response: outcome.text, data: outcome.parsed });
   } catch (err: any) {

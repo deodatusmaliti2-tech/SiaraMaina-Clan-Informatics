@@ -212,6 +212,18 @@ export function hasPendingGoogleSheetsSync(): boolean {
   return false;
 }
 
+export function hasActiveGoogleSheetsWrite(): boolean {
+  return activeSheetWriteTasks > 0 || pendingGoogleSheetsBatch.size > 0;
+}
+
+export async function waitForActiveSheetWrites(maxWaitMs = 5000): Promise<void> {
+  if (activeSheetWriteTasks === 0) return;
+  await Promise.race([
+    googleSheetsSerialChain.catch(() => {}),
+    new Promise((resolve) => setTimeout(resolve, maxWaitMs)),
+  ]);
+}
+
 export function runSerializedGoogleSheetsTask<T>(task: () => Promise<T>): Promise<T> {
   activeSheetWriteTasks++;
   const wrappedTask = async () => {

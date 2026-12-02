@@ -11,8 +11,14 @@ import {
 } from "./firestoreRest";
 import {
   isFirestoreEnabled,
+  isSheetsEnabled,
+  isAuthoritativeSheetReady,
+  isMemberInAuthoritativeSheetSnapshot,
+  hasMemberEverBeenSeenInSheet,
   markPendingReconcile,
   getSyncModeState,
+  getPublicSyncMode,
+  applyRemoteSyncModeState,
   clearPendingReconcile,
 } from "./syncMode";
 
@@ -569,7 +575,13 @@ function normalizeBranchDisplayLabel(val: any): string {
   return map[s.toLowerCase()] || s;
 }
 
+let onNewerFirestoreRecordsCb: ((records: ClanMemberRecord[]) => void) | null = null;
+
 export const dbEngine = {
+  setOnNewerFirestoreRecordsCb: (cb: (records: ClanMemberRecord[]) => void) => {
+    onNewerFirestoreRecordsCb = cb;
+  },
+
   // Fetch members with soft-delete filter and resilient JSON fallback
   getMembers: async (includeDeleted = false): Promise<ClanMemberRecord[]> => {
     const deletedList = getDeletedRegistry();
@@ -612,6 +624,13 @@ export const dbEngine = {
         if (key) mergedByNormId.set(key, m);
       });
 
+      const modeState = getSyncModeState();
+      const pendingFsDeletes = new Set((modeState.pendingFirestoreDeletedIds || []).map((s) => String(s || "").trim()).filter(Boolean));
+      const useSheetAuthority = !includeDeleted && isSheetsEnabled() && !modeState.pendingReconcileToSheets && isAuthoritativeSheetReady();
+      const staleFirestoreIds: string[] = [];
+      const newerFromFirestore: ClanMemberRecord[] = [];
+      const nowMs = Date.now();
+
       docs.forEach(({ id: docId, data }) => {
         if (data && docId !== "test-connection-check") {
           const mId = docId;
@@ -621,7 +640,8 @@ export const dbEngine = {
           const ln = String(data.lastName || data.last_name || "").trim().toLowerCase();
           if (fn === "by" && !ln && !mClan && !mEmail) return;
 
-          const isDeletedInRegistry = deletedIds.has(mId) || (mClan && deletedClans.has(mClan)) || (mEmail && deletedEmails.has(mEmail));
+          const isPendingFsDelete = pendingFsDeletes.has(mId);
+          const isDeletedInRegistry = isPendingFsDelete || deletedIds.has(mId) || (mClan && deletedClans.has(mClan)) || (mEmail && deletedEmails.has(mEmail));
 
           const item: ClanMemberRecord = {
             ...(data as any),
@@ -636,11 +656,74 @@ export const dbEngine = {
             const key = normalizeCanonicalIdKey(mId);
             if (key) {
               const existingLocal = mergedByNormId.get(key);
-              mergedByNormId.set(key, pickNewerMemberRecord(existingLocal, item));
+              // Do NOT resurrect stale Cloud Firestore docs that were previously on Google Sheets and deleted there;
+              // however, DO keep & push UP human-created Firestore docs that were NEVER yet synced to Google Sheets!
+              if (!existingLocal && useSheetAuthority) {
+                const inLiveSheet = isMemberInAuthoritativeSheetSnapshot({
+                  id: mId,
+                  recordId: data.recordId || mId,
+                  clanMemberNumber: mClan,
+                  email: mEmail,
+                  firstName: data.firstName || data.first_name || "",
+                  middleName: data.middleName || data.middle_name || "",
+                  lastName: data.lastName || data.last_name || "",
+                });
+                if (!inLiveSheet) {
+                  const seenInSheetBefore = hasMemberEverBeenSeenInSheet({
+                    id: mId,
+                    recordId: data.recordId || mId,
+                    clanMemberNumber: mClan,
+                    email: mEmail,
+                  });
+                  const createdMs = data.createdAt ? new Date(data.createdAt).getTime() : 0;
+                  const updatedMs = data.updatedAt ? new Date(data.updatedAt).getTime() : 0;
+                  const touchMs = Math.max(createdMs || 0, updatedMs || 0);
+                  const actor = String(data.updatedBy || data.lastModifiedBy || data.createdBy || data.createdByEmail || "").toLowerCase().trim();
+                  const isSystemDoc = !actor || actor === "server_autosync" || actor === "google_sheets_sync" || actor === "google_sheets_autosync";
+                  const isRecentUnsyncedHumanDoc = Boolean(
+                    !seenInSheetBefore &&
+                    !isDeletedInRegistry &&
+                    (data._pendingSheetSync || (!isSystemDoc && touchMs > 0 && (nowMs - touchMs) < 14 * 24 * 60 * 60 * 1000) || (createdMs > 0 && (nowMs - createdMs) < 45000))
+                  );
+                  if (!isRecentUnsyncedHumanDoc) {
+                    staleFirestoreIds.push(mId);
+                    return;
+                  }
+                }
+              }
+              const winner = pickNewerMemberRecord(existingLocal, item);
+              if (winner === item && existingLocal) {
+                const localMs = parseRecordTimestampMs(existingLocal);
+                const remoteMs = parseRecordTimestampMs(item);
+                // If Cloud Firestore has a genuinely newer edit from another host/browser, mirror it to Google Sheets too
+                if (remoteMs > localMs + 2000) {
+                  const compareKeys = [
+                    "firstName", "middleName", "lastName", "clanMemberNumber", "branchType", "sex",
+                    "honorific", "dob", "birthPeriod", "placeOfBirth", "dod", "deathAge", "causeOfDeath",
+                    "fatherId", "motherId", "spouseId", "maritalStatus", "education", "course",
+                    "employment", "occupation", "organization", "religion", "denomination",
+                    "phone", "whatsapp", "email", "location", "narrative", "deceased"
+                  ];
+                  const differsFromLocal = compareKeys.some((ck) => String((existingLocal as any)[ck] ?? "") !== String((item as any)[ck] ?? ""));
+                  if (differsFromLocal) {
+                    newerFromFirestore.push(item);
+                  }
+                }
+              } else if (winner === item && !existingLocal) {
+                newerFromFirestore.push(item);
+              }
+              mergedByNormId.set(key, winner);
             }
           }
         }
       });
+
+      if (staleFirestoreIds.length > 0) {
+        markPendingReconcile("firestore", "delete", staleFirestoreIds);
+      }
+      if (newerFromFirestore.length > 0 && !includeDeleted && isSheetsEnabled() && !modeState.pendingReconcileToSheets && onNewerFirestoreRecordsCb) {
+        try { onNewerFirestoreRecordsCb(newerFromFirestore); } catch {}
+      }
 
       const finalDeduplicated = deduplicateMembersList(Array.from(mergedByNormId.values()));
       if (!includeDeleted) {
@@ -1438,7 +1521,7 @@ export const dbEngine = {
   importMembersBatch: async (
     incomingList: any[],
     userEmail: string
-  ): Promise<{ added: number; updated: number; members: ClanMemberRecord[] }> => {
+  ): Promise<{ added: number; updated: number; members: ClanMemberRecord[]; mutatedMembers: ClanMemberRecord[] }> => {
     let added = 0;
     let updated = 0;
     const mutatedMembersMap = new Map<string, ClanMemberRecord>();
@@ -1803,7 +1886,7 @@ export const dbEngine = {
       }
     }
 
-    return { added, updated, members: finalList };
+    return { added, updated, members: finalList, mutatedMembers: mutatedList };
   },
 
   // Lossless catch-up reconciliation into Cloud Firestore when Firestore is re-enabled after being paused
@@ -1884,6 +1967,65 @@ export const dbEngine = {
       handleServerFirestoreError(err, "reconcileActiveMembersToFirestore");
       return { ok: false, upserted, deleted, skipped: err?.message || String(err) };
     }
+  },
+
+  // Persist global sync mode control doc to Cloud Firestore (even when Firestore data sync is paused)
+  saveSyncModeToFirestore: async (mode: {
+    firestoreEnabled: boolean;
+    sheetsEnabled: boolean;
+    modeLabel: string;
+    updatedAt: string;
+    updatedBy?: string;
+  }): Promise<boolean> => {
+    const idToken = getRequestFirebaseIdToken();
+    if (!idToken || serverFirestoreQuotaExhausted || !FS_PROJECT_ID) return false;
+    try {
+      await fsRestSetDoc(
+        FS_PROJECT_ID,
+        FS_DATABASE_ID,
+        "siaraMainaClan",
+        "syncMode",
+        {
+          firestoreEnabled: Boolean(mode.firestoreEnabled),
+          sheetsEnabled: Boolean(mode.sheetsEnabled),
+          modeLabel: String(mode.modeLabel || ""),
+          updatedAt: String(mode.updatedAt || new Date().toISOString()),
+          updatedBy: String(mode.updatedBy || "admin"),
+        },
+        idToken,
+        true
+      );
+      return true;
+    } catch (err) {
+      handleServerFirestoreError(err, "saveSyncModeToFirestore");
+      return false;
+    }
+  },
+
+  // Pull global sync mode from Cloud Firestore (throttled) so multi-instance Cloud Run & static hosts stay in lockstep
+  pullSyncModeFromFirestoreIfStale: async (): Promise<{ changed: boolean; syncMode: ReturnType<typeof getPublicSyncMode> }> => {
+    const idToken = getRequestFirebaseIdToken();
+    const now = Date.now();
+    const lastCheck = (dbEngine as any)._lastSyncModeFsCheckAt || 0;
+    if (!idToken || serverFirestoreQuotaExhausted || !FS_PROJECT_ID || (now - lastCheck) < 8000) {
+      return { changed: false, syncMode: getPublicSyncMode() };
+    }
+    (dbEngine as any)._lastSyncModeFsCheckAt = now;
+    try {
+      const docData = await fsRestGetDoc(FS_PROJECT_ID, FS_DATABASE_ID, "siaraMainaClan", "syncMode", idToken);
+      if (docData && typeof docData === "object") {
+        const changed = applyRemoteSyncModeState({
+          firestoreEnabled: typeof docData.firestoreEnabled === "boolean" ? docData.firestoreEnabled : undefined,
+          sheetsEnabled: typeof docData.sheetsEnabled === "boolean" ? docData.sheetsEnabled : undefined,
+          updatedAt: typeof docData.updatedAt === "string" ? docData.updatedAt : undefined,
+          updatedBy: typeof docData.updatedBy === "string" ? docData.updatedBy : undefined,
+        });
+        return { changed, syncMode: getPublicSyncMode() };
+      }
+    } catch (err) {
+      handleServerFirestoreError(err, "pullSyncModeFromFirestoreIfStale");
+    }
+    return { changed: false, syncMode: getPublicSyncMode() };
   },
 
   // Deduplicate users list by email

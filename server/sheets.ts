@@ -6,6 +6,8 @@ import {
   getConfiguredSheetsWebAppUrl,
   normalizeTargetUrl,
   hasPendingGoogleSheetsSync,
+  hasActiveGoogleSheetsWrite,
+  waitForActiveSheetWrites,
   syncMemberToGoogleSheets,
   syncMemberToGoogleSheetsImmediate,
   syncDeletionToGoogleSheets,
@@ -13,8 +15,14 @@ import {
 } from "./sheetsQueue";
 import {
   isSheetsEnabled,
+  isAuthoritativeSheetReady,
   getSyncModeState,
   clearPendingReconcile,
+  markPendingReconcile,
+  setAuthoritativeSheetSnapshot,
+  addMembersToAuthoritativeSheetSnapshot,
+  recordSheetSeenMembers,
+  hasMemberEverBeenSeenInSheet,
 } from "./syncMode";
 
 let lastSheetSyncSignature = "";
@@ -86,8 +94,12 @@ export async function ensureInitialSheetSync(maxWaitMs = 4500): Promise<void> {
 export async function ensureFreshSheetSync(maxWaitMs = 4500, staleThresholdMs = 10000): Promise<void> {
   if (!isSheetsEnabled()) return;
   markRemoteClientActivity();
+  const modeNow = getSyncModeState();
+  if (modeNow.pendingReconcileToSheets && !hasActiveGoogleSheetsWrite()) {
+    await flushPendingSheetsReconcileIfAny().catch(() => {});
+  }
   const now = Date.now();
-  const isStale = !initialSheetSyncCompleted || lastSuccessfulSheetPollAt === 0 || (now - lastSuccessfulSheetPollAt) > staleThresholdMs;
+  const isStale = !initialSheetSyncCompleted || !isAuthoritativeSheetReady() || lastSuccessfulSheetPollAt === 0 || (now - lastSuccessfulSheetPollAt) > staleThresholdMs;
   if (!isStale && !inFlightSheetSyncPromise) return;
   if (hasPendingGoogleSheetsSync()) return;
 
@@ -95,10 +107,14 @@ export async function ensureFreshSheetSync(maxWaitMs = 4500, staleThresholdMs = 
     ? triggerInitialSheetSync()
     : runDeduplicatedSheetSync(false);
 
+  const effectiveWaitMs = (!initialSheetSyncCompleted || !isAuthoritativeSheetReady())
+    ? Math.max(maxWaitMs, 8500)
+    : maxWaitMs;
+
   try {
     await Promise.race([
       syncPromise,
-      new Promise((resolve) => setTimeout(resolve, maxWaitMs)),
+      new Promise((resolve) => setTimeout(resolve, effectiveWaitMs)),
     ]);
   } catch (e) {}
 }
@@ -318,9 +334,12 @@ export async function serverSyncSheetToApp(options?: { force?: boolean; targetUr
       return { skipped: true, reason: "sheets_paused" };
     }
 
-    // Prevent Sheet -> App background sync from racing with an active or recently completed App -> Sheet push/delete
+    // Prevent Sheet -> App sync from racing with an active or recently completed App -> Sheet push/delete
     if (!force && hasPendingGoogleSheetsSync()) {
       return { skipped: true, reason: "pending_outbound_sync" };
+    }
+    if (force && hasActiveGoogleSheetsWrite()) {
+      await waitForActiveSheetWrites(5000);
     }
 
     const rawUrl = options?.targetUrlOverride || getConfiguredSheetsWebAppUrl();
@@ -464,6 +483,30 @@ export async function serverSyncSheetToApp(options?: { force?: boolean; targetUr
       return { skipped: true, reason: "outbound_started_during_fetch" };
     }
 
+    // Build authoritative live Sheet identity set before signature shortcut so dbEngine.getMembers never resurrects Sheet-deleted docs from Firestore
+    const modeState = getSyncModeState();
+    const allowAutoPurge = !options?.skipAutoPurge && !modeState.pendingReconcileToSheets;
+    const sheetIdentSet = new Set<string>();
+    validMembers.forEach((m) => {
+      if (m.id) {
+        sheetIdentSet.add(String(m.id).toLowerCase().trim());
+        sheetIdentSet.add(normalizeCanonicalIdKey(m.id));
+      }
+      if (m.recordId) {
+        sheetIdentSet.add(String(m.recordId).toLowerCase().trim());
+        sheetIdentSet.add(normalizeCanonicalIdKey(m.recordId));
+      }
+      if (m.clanMemberNumber) sheetIdentSet.add(String(m.clanMemberNumber).toLowerCase().trim());
+      if (m.email) sheetIdentSet.add(String(m.email).toLowerCase().trim());
+    });
+    const wasAuthReadyBefore = isAuthoritativeSheetReady();
+    if (allowAutoPurge && validMembers.length > 0) {
+      setAuthoritativeSheetSnapshot(sheetIdentSet, blankIdNameKeys, validMembers.length);
+      recordSheetSeenMembers(validMembers);
+    } else if (validMembers.length > 0) {
+      recordSheetSeenMembers(validMembers);
+    }
+
     // Signature check: skip redundant writes when nothing changed AND no IDs need write-back
     const hash = crypto.createHash("sha256").update(JSON.stringify(validMembers)).digest("hex");
     lastSuccessfulSheetPollAt = Date.now();
@@ -472,37 +515,16 @@ export async function serverSyncSheetToApp(options?: { force?: boolean; targetUr
       return { skipped: true, reason: "unchanged" };
     }
 
-    // 1. Detect members removed/deleted from the Google Sheet (with 60-second grace period AND lossless protection when catch-up reconciliation is pending!)
+    // 1. Detect members removed/deleted from the Google Sheet vs browser/Firestore members not yet pushed to Google Sheets
     let deletedFromSheetCount = 0;
+    let skippedDueToGrace = 0;
     const deletedFromSheet: ClanMemberRecord[] = [];
-    const NEW_MEMBER_GRACE_MS = 60000;
-    const modeState = getSyncModeState();
-    const allowAutoPurge = !options?.skipAutoPurge && !modeState.pendingReconcileToSheets;
+    const unsyncedToPushToSheet: ClanMemberRecord[] = [];
+    const APP_SAVE_GRACE_MS = 20000;
+    const RECENT_HUMAN_UNSYNCED_MS = 14 * 24 * 60 * 60 * 1000;
 
     if (allowAutoPurge && currentActiveMembers.length > 0 && validMembers.length > 0) {
-      const sheetIdentSet = new Set<string>();
-      validMembers.forEach((m) => {
-        if (m.id) {
-          sheetIdentSet.add(String(m.id).toLowerCase().trim());
-          sheetIdentSet.add(normalizeCanonicalIdKey(m.id));
-        }
-        if (m.recordId) {
-          sheetIdentSet.add(String(m.recordId).toLowerCase().trim());
-          sheetIdentSet.add(normalizeCanonicalIdKey(m.recordId));
-        }
-        if (m.clanMemberNumber) sheetIdentSet.add(String(m.clanMemberNumber).toLowerCase().trim());
-        if (m.email) sheetIdentSet.add(String(m.email).toLowerCase().trim());
-      });
-
       currentActiveMembers.forEach((dbm) => {
-        // Protect freshly created or freshly edited App members from being purged before their forward push settles
-        const createdMs = dbm.createdAt ? new Date(dbm.createdAt).getTime() : 0;
-        const updatedMs = dbm.updatedAt ? new Date(dbm.updatedAt).getTime() : 0;
-        const newestTouchMs = Math.max(createdMs || 0, updatedMs || 0);
-        if (!force && newestTouchMs > 0 && nowMs - newestTouchMs < NEW_MEMBER_GRACE_MS) {
-          return;
-        }
-
         const dbId = String(dbm.id || dbm.recordId || "").toLowerCase().trim();
         const dbNormId = normalizeCanonicalIdKey(dbm.id || dbm.recordId || "");
         const dbClan = String(dbm.clanMemberNumber || "").toLowerCase().trim();
@@ -531,9 +553,40 @@ export async function serverSyncSheetToApp(options?: { force?: boolean; targetUr
         const inSheet = Boolean(matchedByUniqueId || matchedByBlankIdRowName);
 
         if (!inSheet) {
+          const actor = String((dbm as any).updatedBy || (dbm as any).lastModifiedBy || (dbm as any).createdBy || "").toLowerCase().trim();
+          const isSystemTouch = !actor || actor === "server_autosync" || actor === "google_sheets_sync" || actor === "google_sheets_autosync" || actor === "system";
+          const createdMs = dbm.createdAt ? new Date(dbm.createdAt).getTime() : 0;
+          const updatedMs = dbm.updatedAt ? new Date(dbm.updatedAt).getTime() : 0;
+          const newestTouchMs = Math.max(createdMs || 0, updatedMs || 0);
+          const seenInSheetBefore = hasMemberEverBeenSeenInSheet(dbm);
+          const hasExplicitPendingFlag = Boolean((dbm as any)._pendingSheetSync);
+
+          // If this member was created/edited by a user in a browser/Firestore and has NEVER been seen in Google Sheets before,
+          // push it UP to Google Sheets instead of deleting it!
+          if (!seenInSheetBefore && (hasExplicitPendingFlag || (!isSystemTouch && newestTouchMs > 0 && (nowMs - newestTouchMs) < RECENT_HUMAN_UNSYNCED_MS))) {
+            unsyncedToPushToSheet.push(dbm);
+            skippedDueToGrace++;
+            return;
+          }
+
+          if (!force && !isSystemTouch && newestTouchMs > 0 && nowMs - newestTouchMs < APP_SAVE_GRACE_MS) {
+            skippedDueToGrace++;
+            return;
+          }
           deletedFromSheet.push(dbm);
         }
       });
+
+      if (unsyncedToPushToSheet.length > 0 && !options?.targetUrlOverride) {
+        addMembersToAuthoritativeSheetSnapshot(unsyncedToPushToSheet);
+        syncMemberToGoogleSheetsImmediate(unsyncedToPushToSheet)
+          .then((pushRes) => {
+            if (pushRes.ok && !pushRes.deferred) {
+              recordSheetSeenMembers(unsyncedToPushToSheet);
+            }
+          })
+          .catch(() => {});
+      }
 
       // Safeguard: auto-purge if removed count is <= 40% of database (or small DB <= 5) to protect against transient partial fetches
       const maxSafePurge = currentActiveMembers.length <= 5 ? currentActiveMembers.length : Math.floor(currentActiveMembers.length * 0.4);
@@ -577,7 +630,12 @@ export async function serverSyncSheetToApp(options?: { force?: boolean; targetUr
       ? await dbEngine.importMembersBatch(validMembers, "server_autosync")
       : { added: 0, updated: 0, members: currentActiveMembers };
 
-    lastSheetSyncSignature = hash;
+    // Only cache signature when no missing member was deferred by the short human-save grace window
+    if (skippedDueToGrace === 0) {
+      lastSheetSyncSignature = hash;
+    } else {
+      lastSheetSyncSignature = "";
+    }
 
     // 3. Automatically write back generated Member IDs to the Google Sheet so blank-ID rows get permanent IDs on the Sheet
     if (rowsNeedingIdWriteback.length > 0) {
@@ -602,9 +660,10 @@ export async function serverSyncSheetToApp(options?: { force?: boolean; targetUr
       }
     }
 
-    // 4. Broadcast updated active records to all connected browsers if anything changed
+    // 4. Broadcast updated active records to all connected browsers if anything changed or authoritative Sheet snapshot became ready
+    const authJustBecameReady = !wasAuthReadyBefore && isAuthoritativeSheetReady();
     const hasMutations = result.added > 0 || result.updated > 0 || deletedFromSheetCount > 0;
-    if (hasMutations) {
+    if (hasMutations || authJustBecameReady) {
       const allActiveNow = await dbEngine.getMembers(false);
       const broadcastTs = new Date().toISOString();
       syncManager.broadcast("doc_change", {
@@ -627,9 +686,13 @@ export async function serverSyncSheetToApp(options?: { force?: boolean; targetUr
         count: allActiveNow.length,
         timestamp: broadcastTs,
       });
-      console.log(
-        `[ServerSync] Synced ${result.added} new, ${result.updated} updated, ${deletedFromSheetCount} deleted. Total active members: ${allActiveNow.length}.`
-      );
+      if (hasMutations) {
+        console.log(
+          `[ServerSync] Synced ${result.added} new, ${result.updated} updated, ${deletedFromSheetCount} deleted. Total active members: ${allActiveNow.length}.`
+        );
+      } else {
+        console.log(`[ServerSync] Authoritative Google Sheet snapshot ready (${allActiveNow.length} active members).`);
+      }
     }
 
     lastSuccessfulSheetPollAt = Date.now();
@@ -686,7 +749,11 @@ export async function reconcileSheetsOnResume(): Promise<{
 
     if (toPush.length > 0) {
       const pushRes = await syncMemberToGoogleSheetsImmediate(toPush, { force: true });
-      if (pushRes.ok) pushedUpserts = toPush.length;
+      if (pushRes.ok) {
+        pushedUpserts = toPush.length;
+        recordSheetSeenMembers(toPush);
+        addMembersToAuthoritativeSheetSnapshot(toPush);
+      }
     }
 
     if (modeState.pendingSheetDeletedIds.length > 0) {
@@ -695,7 +762,9 @@ export async function reconcileSheetsOnResume(): Promise<{
       if (delRes.ok) pushedDeletes = delPayloads.length;
     }
 
-    clearPendingReconcile("sheets");
+    if ((toPush.length === 0 || pushedUpserts > 0) && (modeState.pendingSheetDeletedIds.length === 0 || pushedDeletes > 0)) {
+      clearPendingReconcile("sheets");
+    }
     lastSheetSyncSignature = "";
     // Pull any external Google Sheet edits without destructive auto-purge on the very first resume pass
     const pullRes: any = await serverSyncSheetToApp({ force: true, skipAutoPurge: true });
@@ -719,6 +788,52 @@ export async function reconcileSheetsOnResume(): Promise<{
       pulledDeleted: 0,
     };
   }
+}
+
+let pendingFlushPromise: Promise<void> | null = null;
+export async function flushPendingSheetsReconcileIfAny(): Promise<void> {
+  if (!isSheetsEnabled() || pendingFlushPromise || hasActiveGoogleSheetsWrite()) return;
+  const modeState = getSyncModeState();
+  const hasPending =
+    modeState.pendingReconcileToSheets ||
+    modeState.pendingSheetMemberIds.length > 0 ||
+    modeState.pendingSheetDeletedIds.length > 0;
+  if (!hasPending) return;
+
+  pendingFlushPromise = (async () => {
+    try {
+      const activeMembers = await dbEngine.getMembers(false);
+      const pendingUpsertSet = new Set(modeState.pendingSheetMemberIds);
+      const toPush = activeMembers.filter((m) => {
+        const mId = String(m.id || m.recordId || "").trim();
+        return Boolean(mId && pendingUpsertSet.has(mId));
+      });
+      let upsertsOk = toPush.length === 0;
+      if (toPush.length > 0) {
+        const pushRes = await syncMemberToGoogleSheetsImmediate(toPush);
+        if (pushRes.ok && !pushRes.deferred) {
+          recordSheetSeenMembers(toPush);
+          addMembersToAuthoritativeSheetSnapshot(toPush);
+          upsertsOk = true;
+        }
+      }
+      let deletesOk = modeState.pendingSheetDeletedIds.length === 0;
+      if (modeState.pendingSheetDeletedIds.length > 0) {
+        const delPayloads = modeState.pendingSheetDeletedIds.map((id) => ({ id, recordId: id }));
+        const delRes = await syncDeletionToGoogleSheets(delPayloads, markDeletionConfirmedOnSheet);
+        if (delRes.ok && !delRes.deferred) {
+          deletesOk = true;
+        }
+      }
+      if (upsertsOk && deletesOk) {
+        clearPendingReconcile("sheets");
+        lastSheetSyncSignature = "";
+      }
+    } catch (e) {}
+  })().finally(() => {
+    pendingFlushPromise = null;
+  });
+  return pendingFlushPromise;
 }
 
 // Adaptive, data-conserving background Google Sheets loop:
@@ -745,6 +860,7 @@ function scheduleNextSheetPoll() {
     if (!isServerSheetSyncActive && isSheetsEnabled() && hasActiveRemoteClients()) {
       isServerSheetSyncActive = true;
       try {
+        await flushPendingSheetsReconcileIfAny();
         const out: any = await runDeduplicatedSheetSync(false);
         if (out && out.skipped && (out.reason === "fetch_failed" || String(out.reason || "").startsWith("http_"))) {
           consecutiveSheetPollFailures++;

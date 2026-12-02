@@ -17,6 +17,7 @@ export interface SyncModeState {
 }
 
 const syncModeConfigPath = path.resolve(process.cwd(), "server/data/sync_mode_config.json");
+const sheetSeenIdsPath = path.resolve(process.cwd(), "server/data/sheet_seen_ids.json");
 
 const DEFAULT_STATE: SyncModeState = {
   firestoreEnabled: true,
@@ -128,6 +129,7 @@ export function setSyncMode(
   }
   if (prev.sheetsEnabled && !nextSh) {
     state.lastSheetsDisabledAt = nowIso;
+    clearAuthoritativeSheetSnapshot();
   }
 
   state.firestoreEnabled = nextFs;
@@ -142,6 +144,250 @@ export function setSyncMode(
     firestoreResumed,
     sheetsResumed,
   };
+}
+
+export function applyRemoteSyncModeState(remote: {
+  firestoreEnabled?: boolean;
+  sheetsEnabled?: boolean;
+  updatedAt?: string;
+  updatedBy?: string;
+}): boolean {
+  if (!remote || typeof remote !== "object") return false;
+  const remoteTs = remote.updatedAt ? Date.parse(remote.updatedAt) : 0;
+  const localTs = state.updatedAt ? Date.parse(state.updatedAt) : 0;
+  if (!remoteTs || Number.isNaN(remoteTs) || remoteTs <= localTs) {
+    return false;
+  }
+  const nextFs = typeof remote.firestoreEnabled === "boolean" ? remote.firestoreEnabled : state.firestoreEnabled;
+  const nextSh = typeof remote.sheetsEnabled === "boolean" ? remote.sheetsEnabled : state.sheetsEnabled;
+  const changed = nextFs !== state.firestoreEnabled || nextSh !== state.sheetsEnabled;
+
+  if (state.firestoreEnabled && !nextFs) {
+    state.lastFirestoreDisabledAt = remote.updatedAt || new Date().toISOString();
+  }
+  if (state.sheetsEnabled && !nextSh) {
+    state.lastSheetsDisabledAt = remote.updatedAt || new Date().toISOString();
+    clearAuthoritativeSheetSnapshot();
+  }
+
+  state.firestoreEnabled = nextFs;
+  state.sheetsEnabled = nextSh;
+  state.updatedAt = remote.updatedAt || new Date().toISOString();
+  if (remote.updatedBy) state.updatedBy = String(remote.updatedBy);
+  persistState();
+  return changed;
+}
+
+export interface AuthoritativeSheetSnapshot {
+  ready: boolean;
+  syncedAt: number;
+  count: number;
+  identSet: Set<string>;
+  blankIdNameKeys: Set<string>;
+}
+
+let authoritativeSheetSnapshot: AuthoritativeSheetSnapshot = {
+  ready: false,
+  syncedAt: 0,
+  count: 0,
+  identSet: new Set<string>(),
+  blankIdNameKeys: new Set<string>(),
+};
+
+function normSheetCanonicalId(val: any): string {
+  return String(val || "").trim().replace(/\s+/g, "-").toLowerCase();
+}
+
+let sheetSeenIdentSet: Set<string> = (() => {
+  try {
+    if (fs.existsSync(sheetSeenIdsPath)) {
+      const parsed = JSON.parse(fs.readFileSync(sheetSeenIdsPath, "utf-8"));
+      if (Array.isArray(parsed)) {
+        return new Set(parsed.map((s) => String(s || "").trim().toLowerCase()).filter(Boolean));
+      }
+    }
+  } catch (e) {}
+  return new Set<string>();
+})();
+
+function persistSheetSeenIds() {
+  try {
+    const dir = path.dirname(sheetSeenIdsPath);
+    if (!fs.existsSync(dir)) {
+      fs.mkdirSync(dir, { recursive: true });
+    }
+    fs.writeFileSync(sheetSeenIdsPath, JSON.stringify(Array.from(sheetSeenIdentSet)), "utf-8");
+  } catch (e) {}
+}
+
+export function recordSheetSeenMembers(
+  members: Array<{ id?: string; recordId?: string; clanMemberNumber?: string; email?: string }>
+) {
+  if (!Array.isArray(members) || members.length === 0) return;
+  let changed = false;
+  for (const m of members) {
+    if (!m) continue;
+    const rawId = String(m.id || "").toLowerCase().trim();
+    const recId = String(m.recordId || "").toLowerCase().trim();
+    const normId = normSheetCanonicalId(m.id || m.recordId || "");
+    const clan = String(m.clanMemberNumber || "").toLowerCase().trim();
+    const email = String(m.email || "").toLowerCase().trim();
+    for (const k of [rawId, recId, normId, clan, email]) {
+      if (k && !sheetSeenIdentSet.has(k)) {
+        sheetSeenIdentSet.add(k);
+        changed = true;
+      }
+    }
+  }
+  if (changed) {
+    persistSheetSeenIds();
+  }
+}
+
+export function removeIdsFromSheetSeen(ids: string[]) {
+  if (!Array.isArray(ids) || ids.length === 0) return;
+  let changed = false;
+  for (const raw of ids) {
+    const s = String(raw || "").toLowerCase().trim();
+    const n = normSheetCanonicalId(raw || "");
+    if (s && sheetSeenIdentSet.delete(s)) changed = true;
+    if (n && sheetSeenIdentSet.delete(n)) changed = true;
+  }
+  if (changed) {
+    persistSheetSeenIds();
+  }
+}
+
+export function hasMemberEverBeenSeenInSheet(member: {
+  id?: string;
+  recordId?: string;
+  clanMemberNumber?: string;
+  email?: string;
+}): boolean {
+  if (!member || sheetSeenIdentSet.size === 0) return false;
+  const rawId = String(member.id || "").toLowerCase().trim();
+  const recId = String(member.recordId || "").toLowerCase().trim();
+  const normId = normSheetCanonicalId(member.id || member.recordId || "");
+  const clan = String(member.clanMemberNumber || "").toLowerCase().trim();
+  const email = String(member.email || "").toLowerCase().trim();
+  return Boolean(
+    (rawId && sheetSeenIdentSet.has(rawId)) ||
+      (recId && sheetSeenIdentSet.has(recId)) ||
+      (normId && sheetSeenIdentSet.has(normId)) ||
+      (clan && sheetSeenIdentSet.has(clan)) ||
+      (email && sheetSeenIdentSet.has(email))
+  );
+}
+
+// Non-PII identifier list (never includes emails) for client-side three-way reconciliation
+export function getSheetSeenIdentList(): string[] {
+  return Array.from(sheetSeenIdentSet).filter((k) => !k.includes("@"));
+}
+
+export function setAuthoritativeSheetSnapshot(
+  identSet: Set<string>,
+  blankIdNameKeys: Set<string>,
+  count: number
+) {
+  if (!state.sheetsEnabled || state.pendingReconcileToSheets || count <= 0) return;
+  authoritativeSheetSnapshot = {
+    ready: true,
+    syncedAt: Date.now(),
+    count,
+    identSet: new Set(identSet),
+    blankIdNameKeys: new Set(blankIdNameKeys),
+  };
+}
+
+export function addMembersToAuthoritativeSheetSnapshot(
+  members: Array<{ id?: string; recordId?: string; clanMemberNumber?: string; email?: string }>
+) {
+  if (!authoritativeSheetSnapshot.ready || !Array.isArray(members) || members.length === 0) return;
+  for (const m of members) {
+    if (!m) continue;
+    const rawId = String(m.id || m.recordId || "").toLowerCase().trim();
+    const normId = normSheetCanonicalId(m.id || m.recordId || "");
+    const clan = String(m.clanMemberNumber || "").toLowerCase().trim();
+    const email = String(m.email || "").toLowerCase().trim();
+    if (rawId) authoritativeSheetSnapshot.identSet.add(rawId);
+    if (normId) authoritativeSheetSnapshot.identSet.add(normId);
+    if (clan) authoritativeSheetSnapshot.identSet.add(clan);
+    if (email) authoritativeSheetSnapshot.identSet.add(email);
+  }
+  authoritativeSheetSnapshot.syncedAt = Date.now();
+}
+
+export function removeIdsFromAuthoritativeSheetSnapshot(ids: string[]) {
+  if (!authoritativeSheetSnapshot.ready || !Array.isArray(ids) || ids.length === 0) return;
+  for (const id of ids) {
+    const rawId = String(id || "").toLowerCase().trim();
+    const normId = normSheetCanonicalId(id || "");
+    if (rawId) authoritativeSheetSnapshot.identSet.delete(rawId);
+    if (normId) authoritativeSheetSnapshot.identSet.delete(normId);
+  }
+  authoritativeSheetSnapshot.syncedAt = Date.now();
+}
+
+export function clearAuthoritativeSheetSnapshot() {
+  authoritativeSheetSnapshot = {
+    ready: false,
+    syncedAt: 0,
+    count: 0,
+    identSet: new Set<string>(),
+    blankIdNameKeys: new Set<string>(),
+  };
+}
+
+export function getAuthoritativeSheetSnapshot(): AuthoritativeSheetSnapshot {
+  return authoritativeSheetSnapshot;
+}
+
+export function isAuthoritativeSheetReady(): boolean {
+  return Boolean(state.sheetsEnabled && !state.pendingReconcileToSheets && authoritativeSheetSnapshot.ready && authoritativeSheetSnapshot.count > 0);
+}
+
+export function isMemberInAuthoritativeSheetSnapshot(member: {
+  id?: string;
+  recordId?: string;
+  clanMemberNumber?: string;
+  email?: string;
+  firstName?: string;
+  middleName?: string;
+  lastName?: string;
+}): boolean {
+  if (!isAuthoritativeSheetReady()) return true;
+  if (!member) return false;
+  const { identSet, blankIdNameKeys } = authoritativeSheetSnapshot;
+  const rawId = String(member.id || member.recordId || "").toLowerCase().trim();
+  const normId = normSheetCanonicalId(member.id || member.recordId || "");
+  const clan = String(member.clanMemberNumber || "").toLowerCase().trim();
+  const email = String(member.email || "").toLowerCase().trim();
+  if (
+    (rawId && identSet.has(rawId)) ||
+    (normId && identSet.has(normId)) ||
+    (clan && identSet.has(clan)) ||
+    (email && identSet.has(email))
+  ) {
+    return true;
+  }
+  if (blankIdNameKeys.size > 0) {
+    const fn = String(member.firstName || "").toLowerCase().trim();
+    const mn = String(member.middleName || "").toLowerCase().trim();
+    const ln = String(member.lastName || "").toLowerCase().trim();
+    const n1 = fn && ln ? `name:${fn}_${ln}` : "";
+    const n2 = fn && mn && ln ? `name:${fn}_${mn}_${ln}` : "";
+    const onlyFn = fn && !mn && !ln ? `only_fn:${fn}` : "";
+    const onlyLn = !fn && !mn && ln ? `only_ln:${ln}` : "";
+    if (
+      (n1 && blankIdNameKeys.has(n1)) ||
+      (n2 && blankIdNameKeys.has(n2)) ||
+      (onlyFn && blankIdNameKeys.has(onlyFn)) ||
+      (onlyLn && blankIdNameKeys.has(onlyLn))
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export function markPendingReconcile(

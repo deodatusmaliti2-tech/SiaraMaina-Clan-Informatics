@@ -586,12 +586,22 @@
       });
     }
   }
-  function syncAllBranchUI() {
-    injectDynamicBranchStyles();
-    syncGlobalBranchMetadataObjects();
-    syncBranchMenusAndSelects();
-    const page = document.getElementById("branchesPage");
-    if (page && page.classList.contains("active")) {
+  var _lastSyncedBranchUiSig = "";
+  function syncAllBranchUI(force) {
+    var recList = Array.isArray(w.records) ? w.records : [];
+    var page = document.getElementById("branchesPage");
+    var isPageActive = Boolean(page && page.classList.contains("active"));
+    var branchSig = (branchStore || []).map(function(b) {
+      return [b.id, b.name, b.parentBranchId || "", b.color || "", b.rootAncestorId || "", b.tier || "", b.foundingEra || ""].join(":");
+    }).join("|") + "|rc:" + recList.length + "|rv:" + (w._recordsVersion || 0);
+
+    if (force || _lastSyncedBranchUiSig !== branchSig) {
+      _lastSyncedBranchUiSig = branchSig;
+      injectDynamicBranchStyles();
+      syncGlobalBranchMetadataObjects();
+      syncBranchMenusAndSelects();
+    }
+    if (isPageActive) {
       renderBranchStructureWorkspace();
     }
   }
@@ -923,7 +933,7 @@
       ).join("");
     }
     modal.classList.add("open");
-    if (nameInput) setTimeout(() => nameInput.focus(), 40);
+    if (nameInput) setTimeout(() => { try { nameInput.focus({ preventScroll: true }); } catch (_fErr) { nameInput.focus(); } }, 40);
   }
   async function saveBranchStructureForm(event) {
     if (event && typeof event.preventDefault === "function") event.preventDefault();
@@ -1121,7 +1131,7 @@
       renderBranchStructureWorkspace();
       const input = document.getElementById("bsSearchInput");
       if (input) {
-        input.focus();
+        try { input.focus({ preventScroll: true }); } catch (_fErr) { input.focus(); }
         input.setSelectionRange(input.value.length, input.value.length);
       }
     };
