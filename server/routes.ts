@@ -1745,15 +1745,14 @@ apiRouter.post("/github/push", requireAdmin, async (req: Request, res: Response)
     }
     fs.writeFileSync(rootMembersPath, JSON.stringify(allActiveMembers, null, 2), "utf-8");
 
-    // Ensure full application HTML is synced for GitHub Pages deployment with latest embedded dataset
+    // Ensure application HTML stays clean (without hardcoded clan members) for GitHub Pages deployment using siara-maina-clan-data.json
     const indexHtmlPath = path.resolve(process.cwd(), "index.html");
     const siaraHtmlPath = path.resolve(process.cwd(), "SiaraMainaInformatics.html");
     if (fs.existsSync(indexHtmlPath)) {
       let indexHtmlContent = fs.readFileSync(indexHtmlPath, "utf-8");
-      const minifiedMembers = JSON.stringify(allActiveMembers);
       const datasetRegex = /<script id="authoritativeClanDataset" type="application\/json">[\s\S]*?<\/script>/;
       if (datasetRegex.test(indexHtmlContent)) {
-        indexHtmlContent = indexHtmlContent.replace(datasetRegex, `<script id="authoritativeClanDataset" type="application/json">\n${minifiedMembers}\n  </script>`);
+        indexHtmlContent = indexHtmlContent.replace(datasetRegex, `<script id="authoritativeClanDataset" type="application/json">\n[]\n  </script>`);
       }
       fs.writeFileSync(indexHtmlPath, indexHtmlContent, "utf-8");
       fs.writeFileSync(siaraHtmlPath, indexHtmlContent, "utf-8");
@@ -1975,27 +1974,8 @@ apiRouter.all("/github/pull", requireAdmin, async (req: Request, res: Response) 
 
 // 9. Google Sheets Web App Proxy (uses shared serialized queue from ./sheetsQueue)
 
-// Stateful in-memory mock Google Sheet store for testing & automated verification
-let mockSheetDatabase: any[] = [
-  {
-    "Member ID": "rec_sample_1",
-    "First Name": "Alice",
-    "Middle Name": "K",
-    "Last Name": "Maina",
-    "Email Address": "alice@test.com",
-    "Family Clan": "maina",
-    "Life Status": "Living"
-  },
-  {
-    "Member ID": "rec_sample_2",
-    "First Name": "Ben",
-    "Middle Name": "M",
-    "Last Name": "Siara",
-    "Email Address": "ben@test.com",
-    "Family Clan": "siara",
-    "Life Status": "Living"
-  }
-];
+// Stateful in-memory mock Google Sheet store for automated diagnostics (starts empty; ?action=reset populates test fixtures when invoked)
+let mockSheetDatabase: any[] = [];
 
 // Mock Google Sheets Web App Endpoint for local testing & automated diagnostics (Admin only)
 apiRouter.all("/sheets/mock-echo", requireAdmin, (req: Request, res: Response) => {
@@ -3879,7 +3859,6 @@ function writeDriveBackupsLog(logMap: Record<string, any>) {
 function computeLocalDatabaseFootprintBytes(): number {
   const candidateFiles = [
     path.resolve(process.cwd(), "data", "members.json"),
-    path.resolve(process.cwd(), "data", "records.json"),
     path.resolve(process.cwd(), "data", "users.json"),
     path.resolve(process.cwd(), "data", "cloud_database.json"),
   ];

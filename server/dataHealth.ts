@@ -11,6 +11,7 @@ export type HealthIssueCategory =
   | "dangling_spouse"
   | "dangling_sibling"
   | "self_reference"
+  | "spouse_as_parent"
   | "asymmetric_spouse"
   | "asymmetric_sibling"
   | "impossible_date"
@@ -103,6 +104,7 @@ export function analyzeClanDataHealth(members: ClanMemberRecord[]): DataHealthRe
     const mName = fullNameOf(m);
 
     // 1. Parent references
+    const spouseRefId = m.spouseId ? String(m.spouseId).trim() : "";
     const fatherId = m.fatherId ? String(m.fatherId).trim() : "";
     if (fatherId) {
       if (fatherId === mId) {
@@ -115,6 +117,19 @@ export function analyzeClanDataHealth(members: ClanMemberRecord[]): DataHealthRe
           memberName: mName,
           relatedId: fatherId,
           message: `${mName} references themselves as their own father.`,
+          autoRepairable: true,
+        });
+      } else if (spouseRefId && fatherId === spouseRefId) {
+        danglingReferences++;
+        issues.push({
+          id: `spouse-father-${mId}-${fatherId}`,
+          severity: "error",
+          category: "spouse_as_parent",
+          memberId: mId,
+          memberName: mName,
+          relatedId: fatherId,
+          relatedName: byId.has(fatherId) ? fullNameOf(byId.get(fatherId)) : fatherId,
+          message: `${mName} lists their spouse (${fatherId}) as their father, causing duplicate tree branches.`,
           autoRepairable: true,
         });
       } else if (!byId.has(fatherId)) {
@@ -144,6 +159,19 @@ export function analyzeClanDataHealth(members: ClanMemberRecord[]): DataHealthRe
           memberName: mName,
           relatedId: motherId,
           message: `${mName} references themselves as their own mother.`,
+          autoRepairable: true,
+        });
+      } else if (spouseRefId && motherId === spouseRefId) {
+        danglingReferences++;
+        issues.push({
+          id: `spouse-mother-${mId}-${motherId}`,
+          severity: "error",
+          category: "spouse_as_parent",
+          memberId: mId,
+          memberName: mName,
+          relatedId: motherId,
+          relatedName: byId.has(motherId) ? fullNameOf(byId.get(motherId)) : motherId,
+          message: `${mName} lists their spouse (${motherId}) as their mother, causing duplicate tree branches.`,
           autoRepairable: true,
         });
       } else if (!byId.has(motherId)) {
@@ -421,7 +449,7 @@ export function analyzeClanDataHealth(members: ClanMemberRecord[]): DataHealthRe
 
 export async function repairClanDataHealth(actorEmail: string = "admin"): Promise<DataHealthRepairResult> {
   const allMembers = await dbEngine.getMembers(false);
-  const byId = new Map<string, ClanMember>();
+  const byId = new Map<string, ClanMemberRecord>();
   allMembers.forEach((m) => {
     if (m && m.id && !m.deleted) byId.set(String(m.id), { ...m, siblingIds: Array.isArray(m.siblingIds) ? [...m.siblingIds] : [] });
   });
@@ -436,9 +464,11 @@ export async function repairClanDataHealth(actorEmail: string = "admin"): Promis
   for (const [mId, m] of byId.entries()) {
     let changed = false;
 
+    const spRefId = m.spouseId ? String(m.spouseId).trim() : "";
+
     if (m.fatherId) {
       const fId = String(m.fatherId).trim();
-      if (fId === mId) {
+      if (fId === mId || (spRefId && fId === spRefId)) {
         m.fatherId = "";
         selfReferencesRemoved++;
         changed = true;
@@ -451,7 +481,7 @@ export async function repairClanDataHealth(actorEmail: string = "admin"): Promis
 
     if (m.motherId) {
       const moId = String(m.motherId).trim();
-      if (moId === mId) {
+      if (moId === mId || (spRefId && moId === spRefId)) {
         m.motherId = "";
         selfReferencesRemoved++;
         changed = true;
