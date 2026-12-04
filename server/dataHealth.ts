@@ -1,5 +1,5 @@
 import crypto from "crypto";
-import { ClanMemberRecord, dbEngine } from "./db";
+import { ClanMemberRecord, dbEngine, resolveRelationReferencesInPool } from "./db";
 import { syncManager } from "./sync";
 import { isFirestoreEnabled, isSheetsEnabled, markPendingReconcile } from "./syncMode";
 import { syncMemberToGoogleSheets } from "./sheetsQueue";
@@ -86,7 +86,15 @@ function parseDateMs(raw?: string | null): number | null {
 }
 
 export function analyzeClanDataHealth(members: ClanMemberRecord[]): DataHealthReport {
-  const active = (members || []).filter((m) => m && m.id && !m.deleted);
+  const active = resolveRelationReferencesInPool(
+    (members || [])
+      .filter((m) => m && m.id && !m.deleted)
+      .map((m) => ({
+        ...m,
+        siblingIds: Array.isArray(m.siblingIds) ? [...m.siblingIds] : [],
+      })),
+    { onlyWhenActiveMatch: false }
+  );
   const byId = new Map<string, ClanMemberRecord>();
   active.forEach((m) => byId.set(String(m.id), m));
 
@@ -450,11 +458,23 @@ export function analyzeClanDataHealth(members: ClanMemberRecord[]): DataHealthRe
 export async function repairClanDataHealth(actorEmail: string = "admin"): Promise<DataHealthRepairResult> {
   const allMembers = await dbEngine.getMembers(false);
   const byId = new Map<string, ClanMemberRecord>();
+  const activeClones: ClanMemberRecord[] = [];
   allMembers.forEach((m) => {
-    if (m && m.id && !m.deleted) byId.set(String(m.id), { ...m, siblingIds: Array.isArray(m.siblingIds) ? [...m.siblingIds] : [] });
+    if (m && m.id && !m.deleted) {
+      const clone: ClanMemberRecord = { ...m, siblingIds: Array.isArray(m.siblingIds) ? [...m.siblingIds] : [] };
+      byId.set(String(m.id), clone);
+      activeClones.push(clone);
+    }
   });
 
   const dirtyIds = new Set<string>();
+  resolveRelationReferencesInPool(activeClones, {
+    onlyWhenActiveMatch: false,
+    onResolvedMutation: (rec) => {
+      if (rec && rec.id) dirtyIds.add(String(rec.id));
+    },
+  });
+
   let danglingReferencesRemoved = 0;
   let selfReferencesRemoved = 0;
   let asymmetricSpousesFixed = 0;

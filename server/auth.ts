@@ -234,68 +234,75 @@ export async function firebaseAuthPasswordReset(email: string) {
   return true;
 }
 
-// Extract and verify user from Bearer header (supports custom session token or Firebase ID Token)
+// Extract and verify user from Bearer header or X-Firebase-Id-Token (supports custom session token or Firebase ID Token)
 export async function authenticateRequest(req: Request): Promise<AppUserProfile | null> {
   const authHeader = req.headers.authorization;
-  if (!authHeader || !authHeader.startsWith("Bearer ")) {
-    return null;
+  const bearerToken = authHeader && authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+  const fbHeaderRaw = req.headers["x-firebase-id-token"];
+  const fbHeaderToken = typeof fbHeaderRaw === "string" ? fbHeaderRaw.trim() : (Array.isArray(fbHeaderRaw) ? String(fbHeaderRaw[0] || "").trim() : "");
+
+  const candidateTokens: string[] = [];
+  if (bearerToken) candidateTokens.push(bearerToken);
+  if (fbHeaderToken && fbHeaderToken !== bearerToken) candidateTokens.push(fbHeaderToken);
+  if (candidateTokens.length === 0) return null;
+
+  // 1. Try custom session token first
+  for (const token of candidateTokens) {
+    const session = verifySessionToken(token);
+    if (session) {
+      const liveProfile = await dbEngine.getUser(session.uid);
+      const profile = liveProfile || (session as any);
+      if (profile && (profile.email || "").toLowerCase() === TRUSTED_OWNER_EMAIL.toLowerCase()) {
+        profile.role = "admin";
+        profile.approved = true;
+        profile.active = true;
+      }
+      return profile;
+    }
   }
 
-  const token = authHeader.slice(7).trim();
-  if (!token) return null;
-
-  // 1. Try session token
-  const session = verifySessionToken(token);
-  if (session) {
-    const liveProfile = await dbEngine.getUser(session.uid);
-    const profile = liveProfile || (session as any);
-    if (profile && (profile.email || "").toLowerCase() === TRUSTED_OWNER_EMAIL.toLowerCase()) {
-      profile.role = "admin";
-      profile.approved = true;
-    }
-    return profile;
+  // 2. Try verifying Firebase ID token with Firebase Identity Toolkit
+  for (const token of candidateTokens) {
+    try {
+      const res = await fetch(
+        `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${firebaseAppletConfig.apiKey}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ idToken: token }),
+        }
+      );
+      if (res.ok) {
+        const data = await res.json() as any;
+        const fbUser = data?.users?.[0];
+        if (fbUser) {
+          return await runWithFirebaseToken(token, async () => {
+            let profile = await dbEngine.getUser(fbUser.localId);
+            const isOwner = (fbUser.email || "").toLowerCase() === TRUSTED_OWNER_EMAIL.toLowerCase();
+            if (!profile) {
+              profile = {
+                uid: fbUser.localId,
+                email: fbUser.email || "",
+                displayName: fbUser.displayName || (fbUser.email ? fbUser.email.split("@")[0] : "User"),
+                role: isOwner ? "admin" : "viewer",
+                approved: isOwner,
+                active: true,
+                createdAt: new Date().toISOString(),
+                lastLoginAt: new Date().toISOString(),
+              };
+              await dbEngine.saveUser(profile);
+            } else if (isOwner) {
+              profile.role = "admin";
+              profile.approved = true;
+              profile.active = true;
+              await dbEngine.saveUser(profile);
+            }
+            return profile;
+          });
+        }
+      }
+    } catch {}
   }
-
-  // 2. Try verifying with Firebase Identity Toolkit
-  try {
-    const res = await fetch(
-      `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${firebaseAppletConfig.apiKey}`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ idToken: token }),
-      }
-    );
-    if (res.ok) {
-      const data = await res.json() as any;
-      const fbUser = data?.users?.[0];
-      if (fbUser) {
-        return await runWithFirebaseToken(token, async () => {
-          let profile = await dbEngine.getUser(fbUser.localId);
-          const isOwner = (fbUser.email || "").toLowerCase() === TRUSTED_OWNER_EMAIL.toLowerCase();
-          if (!profile) {
-            profile = {
-              uid: fbUser.localId,
-              email: fbUser.email || "",
-              displayName: fbUser.displayName || (fbUser.email ? fbUser.email.split("@")[0] : "User"),
-              role: isOwner ? "admin" : "viewer",
-              approved: isOwner,
-              active: true,
-              createdAt: new Date().toISOString(),
-              lastLoginAt: new Date().toISOString(),
-            };
-            await dbEngine.saveUser(profile);
-          } else if (isOwner) {
-            profile.role = "admin";
-            profile.approved = true;
-            profile.active = true;
-            await dbEngine.saveUser(profile);
-          }
-          return profile;
-        });
-      }
-    }
-  } catch {}
 
   return null;
 }

@@ -1265,6 +1265,11 @@
         if (Array.isArray(normalized.siblingIds)) {
           normalized.siblingIds = normalized.siblingIds.map(function(s) { return String(s || "").trim(); }).filter(Boolean);
         }
+        // Strip legacy relation aliases when canonical fields exist so cleared relations never resurrect
+        if (Object.prototype.hasOwnProperty.call(normalized, "fatherId")) { delete normalized.father; delete normalized.fatherName; delete normalized["Father Profile"]; }
+        if (Object.prototype.hasOwnProperty.call(normalized, "motherId")) { delete normalized.mother; delete normalized.motherName; delete normalized["Mother Profile"]; }
+        if (Object.prototype.hasOwnProperty.call(normalized, "spouseId")) { delete normalized.spouse; delete normalized.spouseName; delete normalized["Spouse Profile"]; }
+        if (Object.prototype.hasOwnProperty.call(normalized, "siblingIds")) { delete normalized.siblings; delete normalized.siblingNames; delete normalized["Sibling Profiles"]; }
         // Keep signed-in Viewer Firestore snapshots consistent with server Viewer redaction (zero PII leak & zero ETag/fingerprint churn)
         if (typeof window.isExplicitViewerUser === "function" && window.isExplicitViewerUser()) {
           normalized.phone = "";
@@ -1303,6 +1308,16 @@
         if (Object.prototype.hasOwnProperty.call(incoming, "photo")) {
           merged.storedPhoto = String(incoming.photo || "");
           merged.photoUrl = String(incoming.photo || "");
+        }
+        // Strip stale legacy relation alias keys whenever canonical relation fields are present on the live delta
+        if (Object.prototype.hasOwnProperty.call(incoming, "fatherId")) { delete merged.father; delete merged.fatherName; delete merged["Father Profile"]; }
+        if (Object.prototype.hasOwnProperty.call(incoming, "motherId")) { delete merged.mother; delete merged.motherName; delete merged["Mother Profile"]; }
+        if (Object.prototype.hasOwnProperty.call(incoming, "spouseId")) { delete merged.spouse; delete merged.spouseName; delete merged["Spouse Profile"]; }
+        if (Object.prototype.hasOwnProperty.call(incoming, "siblingIds")) {
+          merged.siblingIds = Array.isArray(incoming.siblingIds)
+            ? incoming.siblingIds.map(function(s) { return String(s || "").trim(); }).filter(Boolean)
+            : [];
+          delete merged.siblings; delete merged.siblingNames; delete merged["Sibling Profiles"];
         }
         merged.id = incoming.id || (prev && prev.id) || "";
         merged.recordId = merged.id;
@@ -1391,7 +1406,19 @@
                       if (fn && ln && (window._lastLiveSheetBlankNameKeys.has("name:" + fn + "|" + mn + "|" + ln) || window._lastLiveSheetBlankNameKeys.has("name:" + fn + "||" + ln))) {
                         return true;
                       }
+                      if (fn && mn && !ln && window._lastLiveSheetBlankNameKeys.has("name:" + fn + "|" + mn + "|")) {
+                        return true;
+                      }
+                      if (!fn && mn && ln && window._lastLiveSheetBlankNameKeys.has("name:|" + mn + "|" + ln)) {
+                        return true;
+                      }
                       if (fn && !mn && !ln && window._lastLiveSheetBlankNameKeys.has("only_fn:" + fn)) {
+                        return true;
+                      }
+                      if (!fn && !mn && ln && window._lastLiveSheetBlankNameKeys.has("only_ln:" + ln)) {
+                        return true;
+                      }
+                      if (!fn && mn && !ln && window._lastLiveSheetBlankNameKeys.has("only_mn:" + mn)) {
                         return true;
                       }
                     }
@@ -1449,17 +1476,28 @@
                       const fIsSystemOrReconcile = !fActor || fActor === "server_autosync" || fActor === "google_sheets_sync" || fActor === "google_sheets_autosync" || fActor === "firestore_sheet_reconcile";
                       const cMatchesLiveSheet = Boolean(liveSheetIds && matchesLiveSheetAuthoritative(cItem));
                       // Live Sheet record stays authoritative against stale/system Firestore docs or clock-skewed unmerge artifacts
+                      const sheetFreshBound = Math.max(cTime, liveSheetSyncAt);
                       const sheetIsNewerThanFirestore = Boolean(
                         cMatchesLiveSheet &&
                         liveSheetSyncAt > 0 &&
-                        (fTime === 0 || liveSheetSyncAt > fTime + 2000 || fIsSystemOrReconcile || fTime <= cTime + 2000)
+                        (fTime === 0 || fTime <= sheetFreshBound + 5000 || fIsSystemOrReconcile)
                       );
-                      const fsWouldWipeParentLink = Boolean(
-                        ((cItem.fatherId && !fItem.fatherId) || (cItem.motherId && !fItem.motherId)) &&
-                        (fIsSystemOrReconcile || fTime <= cTime + 5000)
+                      const cSibsKey = Array.isArray(cItem.siblingIds) ? cItem.siblingIds.map(function(s) { return String(s || "").trim(); }).filter(Boolean).sort().join("|") : "";
+                      const fSibsKey = Array.isArray(fItem.siblingIds) ? fItem.siblingIds.map(function(s) { return String(s || "").trim(); }).filter(Boolean).sort().join("|") : "";
+                      const relDiffers = Boolean(
+                        String(cItem.fatherId || "").trim() !== String(fItem.fatherId || "").trim() ||
+                        String(cItem.motherId || "").trim() !== String(fItem.motherId || "").trim() ||
+                        String(cItem.spouseId || "").trim() !== String(fItem.spouseId || "").trim() ||
+                        cSibsKey !== fSibsKey
                       );
-                      if (sheetIsNewerThanFirestore || fsWouldWipeParentLink) {
+                      const fsWouldOverwriteSheetRel = Boolean(
+                        relDiffers &&
+                        (cMatchesLiveSheet || fIsSystemOrReconcile || fTime <= sheetFreshBound + 5000) &&
+                        (fIsSystemOrReconcile || fTime <= sheetFreshBound + 5000)
+                      );
+                      if (sheetIsNewerThanFirestore || fsWouldOverwriteSheetRel) {
                         combined.push(cItem);
+                        if (relDiffers) hasMissingFsDocs = true;
                       } else if (!isLocallyProtected && (fTime >= cTime || fVer > cVer)) {
                         combined.push(mergeMemberRecordFromLiveDelta(cItem, fItem));
                       } else if (isLocallyProtected && fTime > cTime) {
@@ -1516,6 +1554,9 @@
 
                   const hasDiff = mergedList.length !== cur.length || (typeof hasRecordsGenuinelyChanged === "function" && hasRecordsGenuinelyChanged(cur, mergedList));
                   if (hasDiff) {
+                    if (typeof window.resolveAllClientRecordRelationships === "function") {
+                      window.resolveAllClientRecordRelationships(mergedList, { symmetrize: true });
+                    }
                     window.records = mergedList;
                     if (typeof records !== "undefined") records = mergedList;
                     try {
@@ -1528,6 +1569,9 @@
                       refreshActiveClanViews(false, false);
                     } else if (typeof showCatalogue === "function") {
                       showCatalogue(typeof currentFilter !== "undefined" ? currentFilter : "all");
+                    }
+                    if (typeof window.refreshOpenProfileModalFromRecords === "function") {
+                      window.refreshOpenProfileModalFromRecords();
                     }
                   }
 
@@ -1640,10 +1684,41 @@
                 }
 
                 if (existingIdx > -1 && nextRecords[existingIdx]) {
-                  nextRecords[existingIdx] = mergeMemberRecordFromLiveDelta(nextRecords[existingIdx], incomingMember);
-                  updatedMemberIds.add(nextRecords[existingIdx].id);
-                  updatedMemberIds.add(docId);
-                  mutated = true;
+                  const curItem = nextRecords[existingIdx];
+                  const curTime = parseTs(curItem.updatedAt);
+                  const incTime = parseTs(incomingMember.updatedAt);
+                  const incActor = String(incomingMember.updatedBy || incomingMember.lastModifiedBy || "").toLowerCase().trim();
+                  const incIsSystem = !incActor || incActor === "server_autosync" || incActor === "google_sheets_sync" || incActor === "google_sheets_autosync" || incActor === "firestore_sheet_reconcile";
+                  const curSibsLen = Array.isArray(curItem.siblingIds) ? curItem.siblingIds.length : 0;
+                  const incSibsLen = Array.isArray(incomingMember.siblingIds) ? incomingMember.siblingIds.length : 0;
+                  const liveSheetSyncAtNow = Number(window._lastLiveSheetSyncAt || 0);
+                  const curFreshBound = Math.max(curTime, liveSheetSyncAtNow);
+                  const incIsStaleOrSameTs = Boolean(incTime === 0 || (curFreshBound > 0 && incTime <= curFreshBound + 2000));
+                  const incWouldLoseRel = Boolean(
+                    incIsStaleOrSameTs &&
+                    ((curItem.fatherId && !incomingMember.fatherId) ||
+                      (curItem.motherId && !incomingMember.motherId) ||
+                      (curItem.spouseId && !incomingMember.spouseId) ||
+                      (curSibsLen > 0 && incSibsLen === 0))
+                  );
+                  const liveSetNow = window._lastLiveSheetAuthoritativeIds;
+                  const curIdKey = String(curItem.id || curItem.recordId || "").trim();
+                  const curMatchesSheet = Boolean(
+                    liveSetNow instanceof Set && liveSetNow.size > 0 && (
+                      (curIdKey && (liveSetNow.has(curIdKey) || liveSetNow.has("norm:" + normKey(curIdKey)))) ||
+                      (curItem.clanMemberNumber && liveSetNow.has("clan:" + String(curItem.clanMemberNumber).trim().replace(/\s+/g, "-").toUpperCase()))
+                    )
+                  );
+                  const skipStaleSheetOverwrite = Boolean(
+                    incWouldLoseRel ||
+                    (curMatchesSheet && liveSheetSyncAtNow > 0 && (incTime === 0 || incTime <= curFreshBound + 2000 || (incIsSystem && incTime <= curFreshBound + 5000)))
+                  );
+                  if (!skipStaleSheetOverwrite) {
+                    nextRecords[existingIdx] = mergeMemberRecordFromLiveDelta(curItem, incomingMember);
+                    updatedMemberIds.add(nextRecords[existingIdx].id);
+                    updatedMemberIds.add(docId);
+                    mutated = true;
+                  }
                 } else {
                   // Brand-new member added by another connected client
                   nextRecords.unshift(incomingMember);
@@ -1706,6 +1781,9 @@
                 });
               }
 
+              if (typeof window.resolveAllClientRecordRelationships === "function") {
+                window.resolveAllClientRecordRelationships(finalRecords, { symmetrize: true });
+              }
               window.records = finalRecords;
               if (typeof records !== "undefined") records = finalRecords;
               try {
@@ -1717,22 +1795,10 @@
               if (typeof rebuildRecordIndexes === "function") rebuildRecordIndexes();
               if (typeof updateMetrics === "function") updateMetrics();
 
-              // If user has Profile Modal open in read-only view mode for an updated/deleted member, sync it live
+              // If user has Profile Modal open for an updated/deleted member, sync it live without overwriting dirty edits
               try {
-                const pModal = document.getElementById("profileModal");
-                if (pModal && pModal.classList.contains("open")) {
-                  const openIdEl = document.getElementById("recordId");
-                  const openId = openIdEl ? String(openIdEl.value || "").trim() : "";
-                  if (openId && removedIds.has(openId)) {
-                    if (typeof closeModal === "function") closeModal("profileModal");
-                  } else if (openId && updatedMemberIds.has(openId)) {
-                    const submitBtn = document.querySelector('#profileModal button[type="submit"]');
-                    const isReadOnlyModal = !submitBtn || submitBtn.style.display === "none" || submitBtn.disabled;
-                    if (isReadOnlyModal && typeof openProfile === "function") {
-                      const freshRec = finalRecords.find(function(r) { return r && (r.id === openId || r.recordId === openId); });
-                      if (freshRec) openProfile(freshRec);
-                    }
-                  }
+                if (typeof window.refreshOpenProfileModalFromRecords === "function") {
+                  window.refreshOpenProfileModalFromRecords(updatedMemberIds, removedIds);
                 }
               } catch(modalSyncErr) {}
 
@@ -2373,15 +2439,16 @@
       }
 
       // Global Helper: Retrieve fresh Firebase ID token for authenticated server & REST Firestore writes
-      window.getFirebaseFreshIdToken = async function() {
+      window.getFirebaseFreshIdToken = async function(forceRefresh) {
+        const force = Boolean(forceRefresh);
         try {
           if (modAuth && modAuth.currentUser && typeof modAuth.currentUser.getIdToken === "function") {
-            return await modAuth.currentUser.getIdToken();
+            return await modAuth.currentUser.getIdToken(force);
           }
         } catch (e) {}
         try {
           if (typeof auth !== "undefined" && auth && auth.currentUser && typeof auth.currentUser.getIdToken === "function") {
-            return await auth.currentUser.getIdToken();
+            return await auth.currentUser.getIdToken(force);
           }
         } catch (e) {}
         try {
@@ -2459,6 +2526,9 @@
         if (typeof clean.firstName !== "string") clean.firstName = "";
         if (typeof clean.middleName !== "string") clean.middleName = "";
         if (typeof clean.lastName !== "string") clean.lastName = "";
+        if (typeof clean.fatherId !== "string") clean.fatherId = "";
+        if (typeof clean.motherId !== "string") clean.motherId = "";
+        if (typeof clean.spouseId !== "string") clean.spouseId = "";
         if (!Array.isArray(clean.siblingIds)) clean.siblingIds = [];
         if (clean.deceased === undefined) clean.deceased = false;
         if (clean.active === undefined) clean.active = true;
@@ -3004,14 +3074,31 @@
           let fsAppearsComplete = Boolean(fsMapCheck && fsMapCheck.size >= sheetRecords.length);
           if (fsAppearsComplete && fsMapCheck) {
             const normCheck = (v) => String(v || "").trim().replace(/\s+/g, "-").toLowerCase();
-            const fsNormKeys = new Set();
-            fsMapCheck.forEach((_v, k) => fsNormKeys.add(normCheck(k)));
+            const fsNormMap = new Map();
+            fsMapCheck.forEach((entry, k) => {
+              fsNormMap.set(normCheck(k), entry && entry.data ? entry.data : null);
+            });
             for (let ci = 0; ci < sheetRecords.length; ci++) {
               const sr = sheetRecords[ci];
               const sk = sr ? normCheck(sr.id || sr.recordId) : "";
-              if (sk && !fsNormKeys.has(sk)) {
+              if (!sk || !fsNormMap.has(sk)) {
                 fsAppearsComplete = false;
                 break;
+              }
+              const fData = fsNormMap.get(sk);
+              if (fData) {
+                const sf = String(sr.fatherId || "").trim();
+                const ff = String(fData.fatherId || "").trim();
+                const sm = String(sr.motherId || "").trim();
+                const fm = String(fData.motherId || "").trim();
+                const ssp = String(sr.spouseId || "").trim();
+                const fsp = String(fData.spouseId || "").trim();
+                const sSibs = Array.isArray(sr.siblingIds) ? sr.siblingIds.map(function(s) { return String(s || "").trim(); }).filter(Boolean).sort().join("|") : "";
+                const fSibs = Array.isArray(fData.siblingIds) ? fData.siblingIds.map(function(s) { return String(s || "").trim(); }).filter(Boolean).sort().join("|") : "";
+                if (ff !== sf || fm !== sm || fsp !== ssp || fSibs !== sSibs) {
+                  fsAppearsComplete = false;
+                  break;
+                }
               }
             }
           }
@@ -3079,6 +3166,7 @@
           const staleDocIds = [];
           const staleDocDataMap = new Map();
           const priorityMembersToMirror = [];
+          const priorityMirrorSortMs = new Map();
           const membersToMirror = [];
           const membersToPushToSheetMap = new Map();
           let skippedBrandNewStaleCount = 0;
@@ -3117,7 +3205,11 @@
               const ln = normName(data.lastName);
               if (
                 (fn && ln && (sheetBlankNameKeys.has("name:" + fn + "|" + mn + "|" + ln) || sheetBlankNameKeys.has("name:" + fn + "||" + ln))) ||
-                (fn && !mn && !ln && sheetBlankNameKeys.has("only_fn:" + fn))
+                (fn && mn && !ln && sheetBlankNameKeys.has("name:" + fn + "|" + mn + "|")) ||
+                (!fn && mn && ln && sheetBlankNameKeys.has("name:|" + mn + "|" + ln)) ||
+                (fn && !mn && !ln && sheetBlankNameKeys.has("only_fn:" + fn)) ||
+                (!fn && !mn && ln && sheetBlankNameKeys.has("only_ln:" + ln)) ||
+                (!fn && mn && !ln && sheetBlankNameKeys.has("only_mn:" + mn))
               ) {
                 inSheet = true;
               }
@@ -3156,15 +3248,48 @@
               continue;
             }
 
-            // If present in both, check if Google Sheet has edited fields not yet in Cloud Firestore (Admin reconciles all; Editor only their own)
+            // If present in both, check if Google Sheet has edited/resolved fields not yet in Cloud Firestore
             const fsUpdatedMs = data.updatedAt ? (Date.parse(data.updatedAt) || 0) : 0;
             const lastSheetSyncAtMs = Number(window._lastLiveSheetSyncAt || 0);
             const sheetRecUpdatedMs = sheetRec && sheetRec.updatedAt ? (Date.parse(sheetRec.updatedAt) || 0) : 0;
-            const sheetRepairedParentLink = Boolean(
+            const resolveFsRelField = function(val, roleHint) {
+              const raw = normText(val);
+              if (!raw) return "";
+              if (typeof window.resolveClanMemberReference === "function") {
+                const resolved = window.resolveClanMemberReference(raw, sheetRecords, { selfMember: data, roleHint: roleHint, skipDynamicClanRanking: true });
+                if (resolved) return normText(resolved);
+              }
+              return raw;
+            };
+            const fsResolvedFather = resolveFsRelField(data.fatherId, "father");
+            const fsResolvedMother = resolveFsRelField(data.motherId, "mother");
+            const fsResolvedSpouse = resolveFsRelField(data.spouseId, "spouse");
+            const sheetHasRawUnresolvedRelInFs = Boolean(
               sheetRec && (
-                (normText(sheetRec.fatherId) && !normText(data.fatherId)) ||
-                (normText(sheetRec.motherId) && !normText(data.motherId))
+                (normText(sheetRec.fatherId) && normText(data.fatherId) && normText(data.fatherId) !== normText(sheetRec.fatherId) && fsResolvedFather === normText(sheetRec.fatherId)) ||
+                (normText(sheetRec.motherId) && normText(data.motherId) && normText(data.motherId) !== normText(sheetRec.motherId) && fsResolvedMother === normText(sheetRec.motherId)) ||
+                (normText(sheetRec.spouseId) && normText(data.spouseId) && normText(data.spouseId) !== normText(sheetRec.spouseId) && fsResolvedSpouse === normText(sheetRec.spouseId))
               )
+            );
+            const sSibStr = sheetRec && Array.isArray(sheetRec.siblingIds)
+              ? sheetRec.siblingIds.map(s => normText(s)).filter(Boolean).sort().join("|") : "";
+            const fSibStr = Array.isArray(data.siblingIds)
+              ? data.siblingIds.map(s => normText(s)).filter(Boolean).sort().join("|") : "";
+            const sheetRelDiffersFromFs = Boolean(
+              sheetRec && (
+                normText(sheetRec.fatherId) !== normText(data.fatherId) ||
+                normText(sheetRec.motherId) !== normText(data.motherId) ||
+                normText(sheetRec.spouseId) !== normText(data.spouseId) ||
+                sSibStr !== fSibStr
+              )
+            );
+            const sheetRepairedParentLink = Boolean(
+              sheetHasRawUnresolvedRelInFs ||
+              (sheetRelDiffersFromFs && (
+                isSystemFsDoc ||
+                fsUpdatedMs === 0 ||
+                fsUpdatedMs <= Math.max(lastSheetSyncAtMs, sheetRecUpdatedMs) + 5000
+              ))
             );
             const isFirestoreStrictlyNewer = Boolean(
               !isSystemFsDoc &&
@@ -3186,20 +3311,35 @@
                   }
                 }
               }
-              if (!differs) {
-                const sSibs = (Array.isArray(sheetRec.siblingIds) ? sheetRec.siblingIds : [])
-                  .map(s => normText(s)).filter(Boolean).sort().join("|");
-                const fSibs = (Array.isArray(data.siblingIds) ? data.siblingIds : [])
-                  .map(s => normText(s)).filter(Boolean).sort().join("|");
-                if (sSibs !== fSibs) differs = true;
+              if (!differs && sSibStr !== fSibStr) {
+                differs = true;
               }
               if (differs) {
                 const mirrorPayload = Object.assign({}, sheetRec, {
                   id: docId,
                   recordId: docId,
-                  updatedAt: new Date().toISOString()
+                  fatherId: normText(sheetRec.fatherId),
+                  motherId: normText(sheetRec.motherId),
+                  spouseId: normText(sheetRec.spouseId),
+                  siblingIds: Array.isArray(sheetRec.siblingIds)
+                    ? sheetRec.siblingIds.map(s => normText(s)).filter(Boolean)
+                    : [],
+                  updatedAt: new Date().toISOString(),
+                  updatedBy: "firestore_sheet_reconcile",
+                  lastModifiedBy: "firestore_sheet_reconcile"
                 });
-                if (sheetRepairedParentLink || normText(sheetRec.fatherId) !== normText(data.fatherId) || normText(sheetRec.motherId) !== normText(data.motherId)) {
+                if (data && data.createdBy && !mirrorPayload.createdBy) mirrorPayload.createdBy = data.createdBy;
+                if (data && data.createdByEmail && !mirrorPayload.createdByEmail) mirrorPayload.createdByEmail = data.createdByEmail;
+                if (data && data.createdByUid && !mirrorPayload.createdByUid) mirrorPayload.createdByUid = data.createdByUid;
+                if (data && data.createdAt && !mirrorPayload.createdAt) mirrorPayload.createdAt = data.createdAt;
+                if (
+                  sheetRepairedParentLink ||
+                  normText(sheetRec.fatherId) !== normText(data.fatherId) ||
+                  normText(sheetRec.motherId) !== normText(data.motherId) ||
+                  normText(sheetRec.spouseId) !== normText(data.spouseId) ||
+                  sSibStr !== fSibStr
+                ) {
+                  priorityMirrorSortMs.set(docId, Math.max(sheetRecUpdatedMs || 0, fsUpdatedMs || 0));
                   priorityMembersToMirror.push(mirrorPayload);
                 } else {
                   membersToMirror.push(mirrorPayload);
@@ -3250,11 +3390,24 @@
               if (!sRec) continue;
               const sId = normText(sRec.id || sRec.recordId);
               if (!sId || fsNormSet.has(normId(sId))) continue;
-              priorityMembersToMirror.push(Object.assign({}, sRec, { updatedAt: new Date().toISOString() }));
+              const sOrigMs = sRec.updatedAt ? (Date.parse(sRec.updatedAt) || 0) : 0;
+              priorityMirrorSortMs.set(sId, sOrigMs);
+              priorityMembersToMirror.push(Object.assign({}, sRec, {
+                updatedAt: new Date().toISOString(),
+                updatedBy: "firestore_sheet_reconcile",
+                lastModifiedBy: "firestore_sheet_reconcile"
+              }));
             }
           }
 
           if (priorityMembersToMirror.length > 0) {
+            priorityMembersToMirror.sort(function(a, b) {
+              const ka = normText(a && (a.id || a.recordId));
+              const kb = normText(b && (b.id || b.recordId));
+              const ta = priorityMirrorSortMs.get(ka) || 0;
+              const tb = priorityMirrorSortMs.get(kb) || 0;
+              return tb - ta;
+            });
             membersToMirror.unshift.apply(membersToMirror, priorityMembersToMirror);
           }
 
@@ -3314,6 +3467,8 @@
             const batchSlice = membersToMirror.slice(0, 100);
             hasRemainingMirrorBatch = membersToMirror.length > batchSlice.length;
             let mirroredCount = 0;
+            let permissionFailCount = 0;
+            let attemptedIndividualCount = 0;
             const markMirroredInMap = (mList) => {
               if (!(window._lastFirestoreMembersMap instanceof Map)) return;
               mList.forEach(function(mItem) {
@@ -3321,29 +3476,67 @@
                 if (mKey) window._lastFirestoreMembersMap.set(mKey, { docId: mKey, data: mItem });
               });
             };
-            if (isAdminRole && batchSlice.length > 3 && typeof window.cloudFirestoreBatchSaveMembers === "function") {
-              try {
-                const batchOk = await window.cloudFirestoreBatchSaveMembers(batchSlice);
-                if (batchOk) {
-                  mirroredCount = batchSlice.length;
-                  markMirroredInMap(batchSlice);
-                }
-              } catch(e) {}
-            }
-            if (mirroredCount === 0 && typeof window.cloudFirestoreSaveMember === "function") {
-              for (let mi = 0; mi < batchSlice.length; mi++) {
+            // Always commit up to the top 10 freshly edited relation/priority Sheet rows individually FIRST
+            // so a single legacy doc in a large batch can NEVER block a relation change or dissociation!
+            const directPriorityCount = Math.min(priorityMembersToMirror.length, 10, batchSlice.length);
+            const directPrioritySlice = directPriorityCount > 0 ? batchSlice.slice(0, directPriorityCount) : [];
+            const remainingSlice = directPriorityCount > 0 ? batchSlice.slice(directPriorityCount) : batchSlice;
+
+            if (directPrioritySlice.length > 0 && typeof window.cloudFirestoreSaveMember === "function") {
+              for (let pi = 0; pi < directPrioritySlice.length; pi++) {
                 if (window._firestoreQuotaExhausted) break;
+                attemptedIndividualCount++;
                 try {
-                  const saveRes = await window.cloudFirestoreSaveMember(batchSlice[mi]);
+                  const saveRes = await window.cloudFirestoreSaveMember(directPrioritySlice[pi]);
                   if (saveRes && saveRes.ok) {
                     mirroredCount++;
-                    markMirroredInMap([batchSlice[mi]]);
-                  } else if (saveRes && String(saveRes.reason || "").toLowerCase().includes("permission")) {
-                    mirrorPermissionBlocked = true;
-                    break;
+                    markMirroredInMap([directPrioritySlice[pi]]);
+                  } else if (saveRes) {
+                    const reasonLow = String(saveRes.reason || "").toLowerCase();
+                    if (reasonLow === "not_signed_in" || reasonLow === "quota_exhausted" || reasonLow === "firestore_write_not_permitted") {
+                      if (reasonLow === "firestore_write_not_permitted") mirrorPermissionBlocked = true;
+                      break;
+                    }
+                    if (reasonLow.includes("permission")) permissionFailCount++;
                   }
                 } catch(e) {}
               }
+            }
+
+            let remainingBatchOk = false;
+            if (remainingSlice.length > 0 && !window._firestoreQuotaExhausted && !mirrorPermissionBlocked) {
+              if (isAdminRole && remainingSlice.length > 3 && typeof window.cloudFirestoreBatchSaveMembers === "function") {
+                try {
+                  remainingBatchOk = await window.cloudFirestoreBatchSaveMembers(remainingSlice);
+                  if (remainingBatchOk) {
+                    mirroredCount += remainingSlice.length;
+                    markMirroredInMap(remainingSlice);
+                  }
+                } catch(e) {}
+              }
+              if (!remainingBatchOk && typeof window.cloudFirestoreSaveMember === "function") {
+                for (let mi = 0; mi < remainingSlice.length; mi++) {
+                  if (window._firestoreQuotaExhausted) break;
+                  attemptedIndividualCount++;
+                  try {
+                    const saveRes = await window.cloudFirestoreSaveMember(remainingSlice[mi]);
+                    if (saveRes && saveRes.ok) {
+                      mirroredCount++;
+                      markMirroredInMap([remainingSlice[mi]]);
+                    } else if (saveRes) {
+                      const reasonLow = String(saveRes.reason || "").toLowerCase();
+                      if (reasonLow === "not_signed_in" || reasonLow === "quota_exhausted" || reasonLow === "firestore_write_not_permitted") {
+                        if (reasonLow === "firestore_write_not_permitted") mirrorPermissionBlocked = true;
+                        break;
+                      }
+                      if (reasonLow.includes("permission")) permissionFailCount++;
+                    }
+                  } catch(e) {}
+                }
+              }
+            }
+            if (mirroredCount === 0 && attemptedIndividualCount > 0 && permissionFailCount === attemptedIndividualCount) {
+              mirrorPermissionBlocked = true;
             }
             if (mirroredCount > 0) {
               console.log("[Sheet -> Firestore Reconcile] Mirrored " + mirroredCount + " Sheet-edited/added member(s) to Cloud Firestore" + (hasRemainingMirrorBatch ? " (" + (membersToMirror.length - batchSlice.length) + " remaining in next pass)." : "."));
@@ -12595,7 +12788,11 @@ function doGet(e) {
           });
         }
 
-        return deduplicateClanRecords(Array.from(map.values()));
+        var mergedServer = deduplicateClanRecords(Array.from(map.values()));
+        if (typeof window.resolveAllClientRecordRelationships === "function") {
+          window.resolveAllClientRecordRelationships(mergedServer, { symmetrize: true });
+        }
+        return mergedServer;
       }
 
       // Offline fallback when server is unreachable
@@ -12608,7 +12805,11 @@ function doGet(e) {
         if (typeof isMemberDeleted === "function" && isMemberDeleted(mId, m.email, m.clanMemberNumber, m.firstName, m.lastName)) return;
         fallbackMap.set(mId, m);
       });
-      return deduplicateClanRecords(Array.from(fallbackMap.values()));
+      var mergedFallback = deduplicateClanRecords(Array.from(fallbackMap.values()));
+      if (typeof window.resolveAllClientRecordRelationships === "function") {
+        window.resolveAllClientRecordRelationships(mergedFallback, { symmetrize: true });
+      }
+      return mergedFallback;
     }
     window.mergeServerAndLocalRecords = mergeServerAndLocalRecords;
 
@@ -12677,8 +12878,9 @@ function doGet(e) {
           foundIdx = i;
           break;
         }
-        // 4. Name match: when at least one lacks an explicit ID, IDs match, or incoming has a Sheet-generated spaced CLAN auto-ID
-        if (!incId || !rId || incNormId === rNormId || incIsSpaceAutoId) {
+        // 4. Name match: when at least one lacks an explicit ID, IDs match, incoming has spaced CLAN ID, OR both have synthetic auto-IDs
+        var bothSyntheticIds = Boolean(incId && rId && /^(rec[-_]|member-)/i.test(incId) && /^(rec[-_]|member-)/i.test(rId));
+        if (!incId || !rId || incNormId === rNormId || incIsSpaceAutoId || bothSyntheticIds) {
           if (incFn && rFn && incFn === rFn) {
             if ((incLn && rLn && incLn === rLn) || (!incLn && !rLn)) {
               if (!incMn || !rMn || incMn === rMn) {
@@ -12728,6 +12930,17 @@ function doGet(e) {
               val = new Date(dt.getTime() + 12 * 3600 * 1000).toISOString().slice(0, 10);
             }
           }
+          if (Array.isArray(val)) {
+            var cleanArr = Array.from(new Set(val.map(function(v) { return String(v || "").trim(); }).filter(Boolean))).sort();
+            var prevArr = Array.isArray(existing[k])
+              ? Array.from(new Set(existing[k].map(function(v) { return String(v || "").trim(); }).filter(Boolean))).sort()
+              : [];
+            if (JSON.stringify(cleanArr) !== JSON.stringify(prevArr)) {
+              existing[k] = cleanArr;
+              isUpdated = true;
+            }
+            return;
+          }
           if (val === "") {
             if (allowEmptyClear && clearableFields.indexOf(k) > -1 && existing[k] !== "") {
               existing[k] = "";
@@ -12744,6 +12957,11 @@ function doGet(e) {
             }
           }
         });
+        // Strip legacy relation alias keys whenever canonical relation keys are present so cleared relations never resurrect
+        if ("fatherId" in incoming) { delete existing.father; delete existing.fatherName; delete existing["Father Profile"]; }
+        if ("motherId" in incoming) { delete existing.mother; delete existing.motherName; delete existing["Mother Profile"]; }
+        if ("spouseId" in incoming) { delete existing.spouse; delete existing.spouseName; delete existing["Spouse Profile"]; }
+        if ("siblingIds" in incoming) { delete existing.siblings; delete existing.siblingNames; delete existing["Sibling Profiles"]; }
         // Keep legacy display aliases synchronized with canonical fields
         if (incoming.organization !== undefined) existing.employer = existing.organization || "";
         if (incoming.location !== undefined) existing.residence = existing.location || "";
@@ -12759,11 +12977,22 @@ function doGet(e) {
           existing.id = incId;
           isUpdated = true;
         }
+        if (isUpdated) {
+          existing.updatedAt = new Date().toISOString();
+          existing.lastModifiedBy = existing.lastModifiedBy || "google_sheets_sync";
+        }
         list[foundIdx] = existing;
         return { record: existing, isNew: false, isUpdated: isUpdated };
       } else {
-        if (!incoming.id) incoming.id = uniqueImportedId();
+        if (!incoming.id) {
+          incoming.id = (typeof computeDeterministicSheetRowId === "function")
+            ? computeDeterministicSheetRowId(incoming)
+            : uniqueImportedId();
+        }
         incoming.recordId = incoming.id;
+        var nowImportIso = new Date().toISOString();
+        if (!incoming.createdAt) incoming.createdAt = nowImportIso;
+        if (!incoming.updatedAt) incoming.updatedAt = nowImportIso;
         if (incoming.deceased === undefined) incoming.deceased = false;
         if (!incoming.fatherId) incoming.fatherId = "";
         if (!incoming.motherId) incoming.motherId = "";
@@ -13012,6 +13241,7 @@ function doGet(e) {
         }
 
         var added = 0, updated = 0;
+        var sheetPendingRelationships = [];
         csvPendingRelationships = []; csvImportWarnings = []; csvRelationshipCount = 0;
 
         var recordIdMap = {};
@@ -13071,7 +13301,7 @@ function doGet(e) {
           if (isSilent && window._recentlySavedMemberTimestamps instanceof Map && window._recentlySavedMemberTimestamps.size > 0) {
             var candId = String(normalized.member.id || normalized.member.recordId || "").trim();
             var savedAtMs = candId ? (window._recentlySavedMemberTimestamps.get(candId) || 0) : 0;
-            if (savedAtMs > 0 && Date.now() - savedAtMs < 90000) {
+            if (savedAtMs > 0 && Date.now() - savedAtMs < 18000) {
               protectedLocalMatch = records.find(function(r) { return r && (r.id === candId || r.recordId === candId); }) || null;
               if (protectedLocalMatch) skipSilentOverwrite = true;
             }
@@ -13099,14 +13329,226 @@ function doGet(e) {
             var mMn = normalizedName(mRec.middleName);
             if (mFn && mLn) matchedBlankIdNameKeys.add("name:" + mFn + "|" + mMn + "|" + mLn);
             if (mFn && mLn) matchedBlankIdNameKeys.add("name:" + mFn + "||" + mLn);
+            if (mFn && mMn && !mLn) matchedBlankIdNameKeys.add("name:" + mFn + "|" + mMn + "|");
+            if (!mFn && mMn && mLn) matchedBlankIdNameKeys.add("name:|" + mMn + "|" + mLn);
             if (mFn && !mMn && !mLn) matchedBlankIdNameKeys.add("only_fn:" + mFn);
+            if (!mFn && !mMn && mLn) matchedBlankIdNameKeys.add("only_ln:" + mLn);
+            if (!mFn && mMn && !mLn) matchedBlankIdNameKeys.add("only_mn:" + mMn);
           }
 
           if (res.isNew || res.isUpdated) {
             newlyImportedOrUpdatedMembers.push(mRec);
             if (res.isNew) added++; else updated++;
           }
+
+          if (!skipSilentOverwrite) {
+            sheetPendingRelationships.push({
+              record: mRec,
+              values: normalized.relationships,
+              rowIndex: index + 2,
+              wasNewOrUpdated: Boolean(res.isNew || res.isUpdated)
+            });
+          }
         });
+
+        // Pass 2: Resolve Google Sheet father/mother/spouse/sibling links by Member Name, Clan Member Number, or Member ID
+        // after all rows in the batch are present in `records` (supports referencing newly added rows in the same batch).
+        if (sheetPendingRelationships.length > 0) {
+          if (typeof rebuildRecordIndexes === "function") {
+            try { rebuildRecordIndexes(); } catch (e) {}
+          }
+          var normRelKey = function(v) {
+            return typeof canonicalMemberIdKey === "function"
+              ? canonicalMemberIdKey(v)
+              : String(v || "").trim().replace(/\s+/g, "-").toLowerCase();
+          };
+          var sheetSpouseChanges = new Map();
+          var sheetSiblingChanges = new Map();
+          var anySheetRelChanged = false;
+
+          sheetPendingRelationships.forEach(function(item) {
+            var rec = item.record;
+            if (!rec || !rec.id) return;
+            var vals = item.values || {};
+            var relChanged = false;
+            var recNorm = normRelKey(rec.id);
+
+            if (vals.fatherId !== undefined) {
+              var rawF = csvText(vals.fatherId).trim();
+              var nextF = "";
+              if (rawF) {
+                nextF = typeof resolveClanMemberReference === "function"
+                  ? resolveClanMemberReference(rawF, records, { selfMember: rec, roleHint: "father" })
+                  : "";
+                if (!nextF) nextF = typeof extractMemberRefId === "function" ? extractMemberRefId(rawF) : rawF;
+                if (nextF === rec.id || (nextF && typeof createsParentCycle === "function" && createsParentCycle(rec.id, nextF))) {
+                  nextF = "";
+                }
+              }
+              if ((rec.fatherId || "") !== nextF) {
+                rec.fatherId = nextF;
+                relChanged = true;
+              }
+              delete rec.father; delete rec.fatherName; delete rec["Father Profile"];
+            }
+
+            if (vals.motherId !== undefined) {
+              var rawM = csvText(vals.motherId).trim();
+              var nextM = "";
+              if (rawM) {
+                nextM = typeof resolveClanMemberReference === "function"
+                  ? resolveClanMemberReference(rawM, records, { selfMember: rec, roleHint: "mother" })
+                  : "";
+                if (!nextM) nextM = typeof extractMemberRefId === "function" ? extractMemberRefId(rawM) : rawM;
+                if (nextM === rec.id || (nextM && typeof createsParentCycle === "function" && createsParentCycle(rec.id, nextM))) {
+                  nextM = "";
+                }
+              }
+              if ((rec.motherId || "") !== nextM) {
+                rec.motherId = nextM;
+                relChanged = true;
+              }
+              delete rec.mother; delete rec.motherName; delete rec["Mother Profile"];
+            }
+
+            if (vals.spouseId !== undefined) {
+              var prevSpNorm = rec.spouseId ? normRelKey(rec.spouseId) : "";
+              var rawSp = csvText(vals.spouseId).trim();
+              var nextSp = "";
+              if (rawSp) {
+                nextSp = typeof resolveClanMemberReference === "function"
+                  ? resolveClanMemberReference(rawSp, records, { selfMember: rec, roleHint: "spouse" })
+                  : "";
+                if (!nextSp) nextSp = typeof extractMemberRefId === "function" ? extractMemberRefId(rawSp) : rawSp;
+                if (nextSp === rec.id) nextSp = "";
+              }
+              var nextSpNorm = nextSp ? normRelKey(nextSp) : "";
+              if ((rec.spouseId || "") !== nextSp) {
+                rec.spouseId = nextSp;
+                relChanged = true;
+                if (recNorm && prevSpNorm !== nextSpNorm) {
+                  sheetSpouseChanges.set(recNorm, { rec: rec, prevNorm: prevSpNorm, nextNorm: nextSpNorm });
+                }
+              }
+              delete rec.spouse; delete rec.spouseName; delete rec["Spouse Profile"];
+            }
+
+            if (vals.siblingIds !== undefined) {
+              var prevSibs = Array.isArray(rec.siblingIds) ? rec.siblingIds.slice() : [];
+              var prevSibNorms = new Set(prevSibs.map(normRelKey).filter(Boolean));
+              var rawSibText = Array.isArray(vals.siblingIds) ? vals.siblingIds.join("; ") : csvText(vals.siblingIds).trim();
+              var rawSibTokens = rawSibText ? rawSibText.split(/[;,\r\n]+/).map(function(s) { return s.trim(); }).filter(Boolean) : [];
+              var nextSibs = [];
+              rawSibTokens.forEach(function(tok) {
+                var rSib = typeof resolveClanMemberReference === "function"
+                  ? resolveClanMemberReference(tok, records, { selfMember: rec, roleHint: "sibling" })
+                  : "";
+                if (!rSib) rSib = typeof extractMemberRefId === "function" ? extractMemberRefId(tok) : tok;
+                if (rSib && rSib !== rec.id && nextSibs.indexOf(rSib) === -1) {
+                  nextSibs.push(rSib);
+                }
+              });
+              var nextSibNorms = new Set(nextSibs.map(normRelKey).filter(Boolean));
+              var sibDiff = nextSibNorms.size !== prevSibNorms.size || Array.from(prevSibNorms).some(function(s) { return !nextSibNorms.has(s); });
+              if (sibDiff || nextSibs.length !== prevSibs.length) {
+                rec.siblingIds = nextSibs;
+                relChanged = true;
+                if (recNorm) {
+                  sheetSiblingChanges.set(recNorm, { rec: rec, prevNorms: prevSibNorms, nextNorms: nextSibNorms });
+                }
+              }
+              delete rec.siblings; delete rec.siblingNames; delete rec["Sibling Profiles"];
+            }
+
+            if (relChanged) {
+              anySheetRelChanged = true;
+              rec.updatedAt = new Date().toISOString();
+              rec.lastModifiedBy = rec.lastModifiedBy || "google_sheets_sync";
+              if (!item.wasNewOrUpdated) updated++;
+              if (!newlyImportedOrUpdatedMembers.some(function(m) { return m === rec || (m && rec && m.id === rec.id); })) {
+                newlyImportedOrUpdatedMembers.push(rec);
+              }
+            }
+          });
+
+          // Unlink removed/changed spouse and sibling reciprocals so removed Sheet links never reappear from the partner/sibling row
+          var unlinkedSpousePairs = new Set();
+          var clearedSpouseTargets = new Set();
+          var unlinkedSiblingPairs = new Set();
+          var recByNorm = new Map();
+          (records || []).forEach(function(r) {
+            if (!r || !r.id) return;
+            var rk = normRelKey(r.id);
+            if (rk) recByNorm.set(rk, r);
+          });
+
+          sheetSpouseChanges.forEach(function(info, aNorm) {
+            if (!info.nextNorm) clearedSpouseTargets.add(aNorm);
+            if (info.prevNorm && info.prevNorm !== info.nextNorm) {
+              unlinkedSpousePairs.add(aNorm + "|" + info.prevNorm);
+              unlinkedSpousePairs.add(info.prevNorm + "|" + aNorm);
+              var oldSpRec = recByNorm.get(info.prevNorm);
+              var oldSpChange = sheetSpouseChanges.get(info.prevNorm);
+              var oldSpNewlyLinkedA = Boolean(oldSpChange && oldSpChange.nextNorm === aNorm && oldSpChange.prevNorm !== aNorm);
+              if (oldSpRec && !oldSpNewlyLinkedA && normRelKey(oldSpRec.spouseId) === aNorm) {
+                oldSpRec.spouseId = "";
+                delete oldSpRec.spouse; delete oldSpRec.spouseName; delete oldSpRec["Spouse Profile"];
+                oldSpRec.updatedAt = new Date().toISOString();
+                oldSpRec.lastModifiedBy = "google_sheets_sync";
+                updated++;
+                anySheetRelChanged = true;
+                if (!newlyImportedOrUpdatedMembers.some(function(m) { return m === oldSpRec || (m && m.id === oldSpRec.id); })) {
+                  newlyImportedOrUpdatedMembers.push(oldSpRec);
+                }
+              }
+            }
+          });
+
+          sheetSiblingChanges.forEach(function(info, aNorm) {
+            info.prevNorms.forEach(function(prevSibNorm) {
+              if (!prevSibNorm || info.nextNorms.has(prevSibNorm)) return;
+              unlinkedSiblingPairs.add(aNorm + "|" + prevSibNorm);
+              unlinkedSiblingPairs.add(prevSibNorm + "|" + aNorm);
+              var oldSibRec = recByNorm.get(prevSibNorm);
+              if (!oldSibRec || !Array.isArray(oldSibRec.siblingIds)) return;
+              var oldSibChange = sheetSiblingChanges.get(prevSibNorm);
+              var oldSibNewlyAddedA = Boolean(oldSibChange && !oldSibChange.prevNorms.has(aNorm) && oldSibChange.nextNorms.has(aNorm));
+              if (oldSibNewlyAddedA) return;
+              var filtered = oldSibRec.siblingIds.filter(function(s) { return normRelKey(s) !== aNorm; });
+              if (filtered.length !== oldSibRec.siblingIds.length) {
+                oldSibRec.siblingIds = filtered;
+                delete oldSibRec.siblings; delete oldSibRec.siblingNames; delete oldSibRec["Sibling Profiles"];
+                oldSibRec.updatedAt = new Date().toISOString();
+                oldSibRec.lastModifiedBy = "google_sheets_sync";
+                updated++;
+                anySheetRelChanged = true;
+                if (!newlyImportedOrUpdatedMembers.some(function(m) { return m === oldSibRec || (m && m.id === oldSibRec.id); })) {
+                  newlyImportedOrUpdatedMembers.push(oldSibRec);
+                }
+              }
+            });
+          });
+
+          if (anySheetRelChanged) {
+            window._lastFirestoreReconciledSheetChecksum = "";
+          }
+
+          if (typeof window.resolveAllClientRecordRelationships === "function") {
+            try {
+              if (window.resolveAllClientRecordRelationships(records, {
+                symmetrize: true,
+                skipSpousePairs: unlinkedSpousePairs,
+                skipSpouseTargets: clearedSpouseTargets,
+                skipSiblingPairs: unlinkedSiblingPairs
+              })) {
+                updated++;
+              }
+            } catch (e) {}
+          }
+          if (typeof rebuildRecordIndexes === "function") {
+            try { rebuildRecordIndexes(); } catch (e) {}
+          }
+        }
 
         // Clear any stale deletion suppression for rows actively restored on the live Google Sheet
         if (typeof window.clearStaleDeletedSuppressionForActiveMembers === "function") {
@@ -13159,7 +13601,11 @@ function doGet(e) {
             var mn = normalizedName(rec.middleName);
             var nKey1 = (fn && ln) ? ("name:" + fn + "|" + mn + "|" + ln) : "";
             var nKey2 = (fn && ln) ? ("name:" + fn + "||" + ln) : "";
+            var nFnMn = (fn && mn && !ln) ? ("name:" + fn + "|" + mn + "|") : "";
+            var nMnLn = (!fn && mn && ln) ? ("name:|" + mn + "|" + ln) : "";
             var onlyFnKey = (fn && !mn && !ln) ? ("only_fn:" + fn) : "";
+            var onlyLnKey = (!fn && !mn && ln) ? ("only_ln:" + ln) : "";
+            var onlyMnKey = (!fn && mn && !ln) ? ("only_mn:" + mn) : "";
 
             var matchedById = (rId && matchedMemberKeys.has(rId)) ||
                               (rNormKey && matchedMemberKeys.has(rNormKey)) ||
@@ -13169,7 +13615,11 @@ function doGet(e) {
             var matchedByBlankIdName = matchedBlankIdNameKeys.size > 0 && (
                               (nKey1 && matchedBlankIdNameKeys.has(nKey1)) ||
                               (nKey2 && matchedBlankIdNameKeys.has(nKey2)) ||
-                              (onlyFnKey && matchedBlankIdNameKeys.has(onlyFnKey))
+                              (nFnMn && matchedBlankIdNameKeys.has(nFnMn)) ||
+                              (nMnLn && matchedBlankIdNameKeys.has(nMnLn)) ||
+                              (onlyFnKey && matchedBlankIdNameKeys.has(onlyFnKey)) ||
+                              (onlyLnKey && matchedBlankIdNameKeys.has(onlyLnKey)) ||
+                              (onlyMnKey && matchedBlankIdNameKeys.has(onlyMnKey))
                             );
 
             var inSheet = Boolean(matchedById || matchedByBlankIdName);
@@ -13229,7 +13679,8 @@ function doGet(e) {
 
           deletedFromSheetRecords.forEach(function(dRec) {
             if (typeof addPersistentDeletedId === "function") {
-              addPersistentDeletedId(dRec.id || dRec.recordId, dRec.email, dRec.clanMemberNumber, dRec.firstName, dRec.lastName);
+              var hasFullPair = Boolean(dRec.firstName && dRec.lastName);
+              addPersistentDeletedId(dRec.id || dRec.recordId, dRec.email, dRec.clanMemberNumber, hasFullPair ? dRec.firstName : "", hasFullPair ? dRec.lastName : "");
             }
           });
 
@@ -13290,6 +13741,9 @@ function doGet(e) {
         window._lastLiveSheetBlankNameKeys = matchedBlankIdNameKeys;
         window._lastLiveSheetAuthoritativeCount = records.length;
         window._lastLiveSheetSyncAt = Date.now();
+        if (newlyImportedOrUpdatedMembers.length > 0) {
+          window._lastFirestoreReconciledSheetChecksum = "";
+        }
         if (typeof window.computeClanRecordsFingerprint === "function") {
           window._lastLiveSheetRecordsFingerprint = window.computeClanRecordsFingerprint(records);
         }
@@ -13345,6 +13799,9 @@ function doGet(e) {
           }
           if (typeof updateMetrics === "function") {
             updateMetrics();
+          }
+          if (typeof window.refreshOpenProfileModalFromRecords === "function") {
+            window.refreshOpenProfileModalFromRecords();
           }
 
           if (!isStaticHost && typeof getBackendApiUrl === "function" && typeof canCurrentUserAddMembers === "function" && canCurrentUserAddMembers()) {
@@ -14845,11 +15302,11 @@ if (el) el.value = val;
     }
     window.deduplicateUsers = deduplicateUsers;
 
-    async function getAuthApiHeaders(includeJson) {
+    async function getAuthApiHeaders(includeJson, forceRefresh) {
       const headers = includeJson ? { "Content-Type": "application/json" } : {};
       let fbToken = "";
       if (typeof window.getFirebaseFreshIdToken === "function") {
-        try { fbToken = await window.getFirebaseFreshIdToken(); } catch(e) {}
+        try { fbToken = await window.getFirebaseFreshIdToken(Boolean(forceRefresh)); } catch(e) {}
       }
       const sessionToken = localStorage.getItem("siara_session_token") || sessionStorage.getItem("siara_session_token") || localStorage.getItem("auth_token") || "";
       if (fbToken) {
@@ -17100,6 +17557,9 @@ SiaraMaina Clan Council & Administration`;
                   }
                 }
 
+                if (typeof window.resolveAllClientRecordRelationships === "function") {
+                  window.resolveAllClientRecordRelationships(nextServerRecords, { symmetrize: true });
+                }
                 var nextFp = typeof window.computeClanRecordsFingerprint === "function" ? window.computeClanRecordsFingerprint(nextServerRecords) : "";
                 records = nextServerRecords;
                 window.records = records;
@@ -17111,22 +17571,10 @@ SiaraMaina Clan Council & Administration`;
                   if (typeof rebuildRecordIndexes === "function") rebuildRecordIndexes();
                   if (typeof refreshActiveClanViews === "function") refreshActiveClanViews(false, false);
                   if (typeof updateMetrics === "function") updateMetrics();
-                  // If user has Profile Modal open in read-only view mode for an updated member, sync it live
+                  // If user has Profile Modal open for an updated/deleted member, sync it live
                   try {
-                    var pModalLive = document.getElementById("profileModal");
-                    if (pModalLive && pModalLive.classList.contains("open")) {
-                      var openIdInput = document.getElementById("recordId");
-                      var openRecId = openIdInput ? String(openIdInput.value || "").trim() : "";
-                      if (openRecId) {
-                        var submitBtnLive = document.querySelector('#profileModal button[type="submit"]');
-                        var isReadOnlyView = !submitBtnLive || submitBtnLive.style.display === "none" || submitBtnLive.disabled;
-                        var freshRecLive = records.find(function(r) { return r && (r.id === openRecId || r.recordId === openRecId); });
-                        if (!freshRecLive && typeof closeModal === "function") {
-                          closeModal("profileModal");
-                        } else if (freshRecLive && isReadOnlyView && typeof openProfile === "function") {
-                          openProfile(freshRecLive);
-                        }
-                      }
+                    if (typeof window.refreshOpenProfileModalFromRecords === "function") {
+                      window.refreshOpenProfileModalFromRecords();
                     }
                   } catch (pmErr) {}
                 }
@@ -17233,6 +17681,9 @@ SiaraMaina Clan Council & Administration`;
                 });
                 if (cleanJsonMembers.length > 0) {
                   records = (typeof deduplicateClanRecords === "function") ? deduplicateClanRecords(cleanJsonMembers) : cleanJsonMembers;
+                  if (typeof window.resolveAllClientRecordRelationships === "function") {
+                    window.resolveAllClientRecordRelationships(records, { symmetrize: true });
+                  }
                   window.records = records;
                   loadedOk = true;
                   break;
@@ -17252,6 +17703,9 @@ SiaraMaina Clan Council & Administration`;
           records = isViewerFallback && typeof window.redactMemberContactsForViewer === "function"
             ? INBUILT_CLAN_MEMBERS.map(function(m) { return window.redactMemberContactsForViewer(m); })
             : INBUILT_CLAN_MEMBERS.slice();
+          if (typeof window.resolveAllClientRecordRelationships === "function") {
+            window.resolveAllClientRecordRelationships(records, { symmetrize: true });
+          }
           window.records = records;
           try {
             localStorage.setItem(STORAGE_KEY, JSON.stringify(records));
@@ -17539,12 +17993,10 @@ SiaraMaina Clan Council & Administration`;
               (async function() {
                 if (!isStaticHost && typeof getBackendApiUrl === "function") {
                   try {
-                    var token = localStorage.getItem("siara_session_token") || sessionStorage.getItem("siara_session_token") || "";
-                    if (typeof auth !== "undefined" && auth && auth.currentUser) {
-                      try { token = await auth.currentUser.getIdToken(); } catch(e) {}
-                    }
-                    var headers = { "Content-Type": "application/json", "Accept": "application/json" };
-                    if (token) headers["Authorization"] = "Bearer " + token;
+                    var headers = (typeof getAuthApiHeaders === "function")
+                      ? await getAuthApiHeaders(true)
+                      : { "Content-Type": "application/json" };
+                    headers["Accept"] = "application/json";
                     var resp = await fetch(getBackendApiUrl("/api/members/batch-delete"), {
                       method: "POST",
                       headers: headers,
@@ -17676,12 +18128,10 @@ SiaraMaina Clan Council & Administration`;
               (async function() {
                 if (!isStaticHost && typeof getBackendApiUrl === "function") {
                   try {
-                    var token = localStorage.getItem("siara_session_token") || sessionStorage.getItem("siara_session_token") || "";
-                    if (typeof auth !== "undefined" && auth && auth.currentUser) {
-                      try { token = await auth.currentUser.getIdToken(); } catch(e) {}
-                    }
-                    var delHeaders = { "Accept": "application/json", "Content-Type": "application/json" };
-                    if (token) delHeaders["Authorization"] = "Bearer " + token;
+                    var delHeaders = (typeof getAuthApiHeaders === "function")
+                      ? await getAuthApiHeaders(true)
+                      : { "Content-Type": "application/json" };
+                    delHeaders["Accept"] = "application/json";
                     var cNumParam = (record && record.clanMemberNumber) ? "&clanMemberNumber=" + encodeURIComponent(record.clanMemberNumber) : "";
                     var emailParam = (record && record.email) ? "&email=" + encodeURIComponent(record.email) : "";
                     var fnParam = (record && record.firstName) ? "&firstName=" + encodeURIComponent(record.firstName) : "";
@@ -17858,6 +18308,760 @@ SiaraMaina Clan Council & Administration`;
     }
     window.normMemberKey = normMemberKey;
 
+    var _isBuildingClanRanking = false;
+
+    function _normalizeRelText(val) {
+      return String(val || "")
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .replace(/[.,;:'"`]+/g, " ")
+        .trim()
+        .replace(/\s+/g, " ")
+        .toLowerCase();
+    }
+
+    function _stripRelHonorific(val) {
+      return String(val || "")
+        .trim()
+        .replace(/^(?:mzee|dr|prof|rev|fr|sr|eng|hon|chief|mr|mrs|ms|miss|mama|baba)\.?\s+/i, "")
+        .replace(/\s+/g, " ")
+        .trim();
+    }
+
+    var _FUZZY_NAME_MATCH_THRESHOLD = 0.75;
+    var _EXACT_ONLY_SHORT_TOKENS = /^(?:i|ii|iii|iv|v|vi|vii|viii|ix|x|jr|sr)$/;
+
+    function _damerauLevenshteinDistance(a, b) {
+      var m = a.length;
+      var n = b.length;
+      if (m === 0) return n;
+      if (n === 0) return m;
+      var dp = new Array(m + 1);
+      for (var i = 0; i <= m; i++) {
+        dp[i] = new Array(n + 1);
+        dp[i][0] = i;
+      }
+      for (var j = 0; j <= n; j++) dp[0][j] = j;
+      for (var r = 1; r <= m; r++) {
+        for (var c = 1; c <= n; c++) {
+          var cost = a.charAt(r - 1) === b.charAt(c - 1) ? 0 : 1;
+          var val = Math.min(dp[r - 1][c] + 1, dp[r][c - 1] + 1, dp[r - 1][c - 1] + cost);
+          if (r > 1 && c > 1 && a.charAt(r - 1) === b.charAt(c - 2) && a.charAt(r - 2) === b.charAt(c - 1)) {
+            val = Math.min(val, dp[r - 2][c - 2] + 1);
+          }
+          dp[r][c] = val;
+        }
+      }
+      return dp[m][n];
+    }
+
+    function _isOrderedSubsequence(shorter, longer) {
+      var si = 0;
+      for (var li = 0; li < longer.length && si < shorter.length; li++) {
+        if (shorter.charAt(si) === longer.charAt(li)) si++;
+      }
+      return si === shorter.length;
+    }
+
+    function _computeFuzzyTokenSimilarity(aRaw, bRaw) {
+      var a = String(aRaw || "").trim().toLowerCase();
+      var b = String(bRaw || "").trim().toLowerCase();
+      if (!a || !b) return 0;
+      if (a === b) return 1;
+      if (a.length <= 2 || b.length <= 2 || _EXACT_ONLY_SHORT_TOKENS.test(a) || _EXACT_ONLY_SHORT_TOKENS.test(b)) {
+        return 0;
+      }
+      var maxLen = Math.max(a.length, b.length);
+      var dist = _damerauLevenshteinDistance(a, b);
+      var sim = 1 - dist / maxLen;
+
+      var shorter = a.length <= b.length ? a : b;
+      var longer = a.length <= b.length ? b : a;
+      if (shorter.length >= 4 && shorter.slice(0, 2) === longer.slice(0, 2)) {
+        if (longer.indexOf(shorter) === 0) {
+          var prefixSim = Math.min(0.97, 0.72 + 0.25 * (shorter.length / longer.length));
+          if (prefixSim > sim) sim = prefixSim;
+        } else if (shorter.length / longer.length >= 0.55 && _isOrderedSubsequence(shorter, longer)) {
+          var subseqSim = Math.min(0.92, 0.62 + 0.28 * (shorter.length / longer.length));
+          if (subseqSim > sim) sim = subseqSim;
+        }
+      }
+      return Math.max(0, Math.min(1, sim));
+    }
+
+    function _scoreOrderedTokenSequence(qTokens, targetTokens) {
+      if (qTokens.length === 0 || qTokens.length !== targetTokens.length) return 0;
+      var sum = 0;
+      for (var i = 0; i < qTokens.length; i++) {
+        var qt = qTokens[i];
+        var tt = targetTokens[i];
+        if (!qt || !tt) return 0;
+        var s = 0;
+        if (qt === tt) {
+          s = 1;
+        } else if (qt.length === 1 && !_EXACT_ONLY_SHORT_TOKENS.test(tt) && tt.indexOf(qt) === 0) {
+          s = 0.85;
+        } else {
+          s = _computeFuzzyTokenSimilarity(qt, tt);
+        }
+        if (s < 0.55) return 0;
+        sum += s;
+      }
+      var avgTok = sum / qTokens.length;
+      var qStr = qTokens.join(" ");
+      var tStr = targetTokens.join(" ");
+      var strSim = 1 - _damerauLevenshteinDistance(qStr, tStr) / Math.max(qStr.length, tStr.length);
+      return Math.max(0, Math.min(1, Math.max(avgTok, strSim)));
+    }
+
+    function _scoreUnorderedTokenSubset(qTokens, targetTokens) {
+      if (qTokens.length === 0 || targetTokens.length < qTokens.length) return 0;
+      var pairs = [];
+      for (var qi = 0; qi < qTokens.length; qi++) {
+        var qt = qTokens[qi];
+        for (var ti = 0; ti < targetTokens.length; ti++) {
+          var tt = targetTokens[ti];
+          var s = 0;
+          if (qt === tt) {
+            s = 1;
+          } else if (qt.length === 1 && !_EXACT_ONLY_SHORT_TOKENS.test(tt) && tt.indexOf(qt) === 0) {
+            s = 0.85;
+          } else {
+            s = _computeFuzzyTokenSimilarity(qt, tt);
+          }
+          if (s >= 0.55) {
+            pairs.push({ qi: qi, ti: ti, s: s });
+          }
+        }
+      }
+      pairs.sort(function(a, b) { return b.s - a.s; });
+      var usedQ = new Set();
+      var usedT = new Set();
+      var sum = 0;
+      for (var pi = 0; pi < pairs.length; pi++) {
+        var p = pairs[pi];
+        if (usedQ.has(p.qi) || usedT.has(p.ti)) continue;
+        usedQ.add(p.qi);
+        usedT.add(p.ti);
+        sum += p.s;
+        if (usedQ.size === qTokens.length) break;
+      }
+      if (usedQ.size !== qTokens.length) return 0;
+      return Math.max(0, Math.min(1, sum / qTokens.length));
+    }
+
+    function resolveClanMemberReference(rawVal, membersPool, options) {
+      options = options || {};
+      var detailed = !!options.returnMeta;
+      var rawStr = String(rawVal || "").trim();
+      function finish(id, status, candCount) {
+        if (!detailed) return id;
+        return { id: id, status: status, candidateCount: candCount || 0 };
+      }
+      if (!rawStr) return finish("", "empty", 0);
+
+      var pool = Array.isArray(membersPool) && membersPool.length > 0
+        ? membersPool
+        : (Array.isArray(records) ? records : []);
+      if (pool.length === 0) {
+        var bmEmpty = rawStr.match(/\[([^\]]+)\]/);
+        return finish(bmEmpty && bmEmpty[1] ? bmEmpty[1].trim() : "", "unmatched", 0);
+      }
+
+      var selfMember = options.selfMember || null;
+      var selfId = selfMember ? String(selfMember.id || selfMember.recordId || "").trim() : "";
+      var selfNorm = selfId ? normMemberKey(selfId) : "";
+      function isSelf(m) {
+        if (!selfId || !m) return false;
+        var mid = String(m.id || m.recordId || "").trim();
+        if (!mid) return false;
+        return mid === selfId || (selfNorm !== "" && normMemberKey(mid) === selfNorm);
+      }
+
+      var bracketMatch = rawStr.match(/\[([^\]]+)\]/);
+      var parenMatch = !bracketMatch ? rawStr.match(/\(([^)]+)\)\s*$/) : null;
+      var looksLikeClanNum = /^(?:clan[\s\-_]*)?\d{1,6}$/i.test(rawStr) ||
+        (bracketMatch && /^(?:clan[\s\-_]*)?\d{1,6}$/i.test(bracketMatch[1].trim())) ||
+        (parenMatch && /^(?:clan[\s\-_]*)?\d{1,6}$/i.test(parenMatch[1].trim()));
+      if (looksLikeClanNum && !options.skipDynamicClanRanking && !_isBuildingClanRanking && _clanNumberIndexMap.size === 0 && typeof clanRanking === "function" && Array.isArray(records) && records.length > 0) {
+        try { clanRanking(); } catch (e) {}
+      }
+
+      function matchByIdOrClan(token) {
+        var clean = String(token || "").trim();
+        if (!clean) return null;
+        var cleanLower = clean.toLowerCase();
+        var normClean = normMemberKey(clean);
+
+        for (var i = 0; i < pool.length; i++) {
+          var m = pool[i];
+          if (!m || isSelf(m)) continue;
+          var mid = String(m.id || "").trim();
+          var mrid = String(m.recordId || "").trim();
+          if (
+            mid === clean ||
+            mrid === clean ||
+            mid.toLowerCase() === cleanLower ||
+            mrid.toLowerCase() === cleanLower ||
+            (normClean && (normMemberKey(mid) === normClean || normMemberKey(mrid) === normClean))
+          ) {
+            return mid || mrid;
+          }
+        }
+
+        var clanKeys = new Set();
+        clanKeys.add(cleanLower);
+        clanKeys.add(cleanLower.replace(/[-\s]+/g, " "));
+        clanKeys.add(cleanLower.replace(/[-\s]+/g, "-"));
+        clanKeys.add(cleanLower.replace(/[-\s]+/g, ""));
+        if (/^\d{1,6}$/.test(clean)) {
+          var padded = clean.padStart(6, "0");
+          clanKeys.add("clan " + padded);
+          clanKeys.add("clan-" + padded);
+          clanKeys.add("clan" + padded);
+          clanKeys.add(padded);
+        } else {
+          var cm = cleanLower.match(/^clan[\s\-_]*0*(\d{1,6})$/i);
+          if (cm) {
+            var cp = cm[1].padStart(6, "0");
+            clanKeys.add("clan " + cp);
+            clanKeys.add("clan-" + cp);
+            clanKeys.add("clan" + cp);
+          }
+        }
+
+        for (var j = 0; j < pool.length; j++) {
+          var m2 = pool[j];
+          if (!m2 || isSelf(m2)) continue;
+          var storedClan = String(m2.clanMemberNumber || "").trim().toLowerCase();
+          var dynClan = String(_clanNumberIndexMap.get(m2.id) || _clanNumberIndexMap.get(m2.recordId) || "").trim().toLowerCase();
+          var cands = [storedClan, dynClan].filter(Boolean);
+          for (var cIdx = 0; cIdx < cands.length; cIdx++) {
+            var cnum = cands[cIdx];
+            if (
+              clanKeys.has(cnum) ||
+              clanKeys.has(cnum.replace(/[-\s]+/g, " ")) ||
+              clanKeys.has(cnum.replace(/[-\s]+/g, ""))
+            ) {
+              return String(m2.id || m2.recordId).trim();
+            }
+          }
+        }
+        return null;
+      }
+
+      var candidateText = rawStr;
+      if (bracketMatch && bracketMatch[1]) {
+        var inside = bracketMatch[1].trim();
+        var matchedInside = matchByIdOrClan(inside);
+        if (matchedInside) return finish(matchedInside, "matched", 1);
+        var prefix = rawStr.slice(0, rawStr.indexOf("[")).trim();
+        candidateText = prefix || inside;
+      } else if (parenMatch && parenMatch[1]) {
+        var insideParen = parenMatch[1].trim();
+        var matchedParen = matchByIdOrClan(insideParen);
+        if (matchedParen) return finish(matchedParen, "matched", 1);
+        var prefixParen = rawStr.slice(0, rawStr.lastIndexOf("(")).trim();
+        if (prefixParen) candidateText = prefixParen;
+      }
+
+      var direct = matchByIdOrClan(candidateText) || (candidateText !== rawStr ? matchByIdOrClan(rawStr) : null);
+      if (direct) return finish(direct, "matched", 1);
+
+      function pickFromCandidates(cands) {
+        var filtered = cands.filter(function(m) { return m && !isSelf(m); });
+        if (filtered.length === 0) return { id: null, ambiguous: false, count: 0 };
+        if (filtered.length === 1) return { id: String(filtered[0].id || filtered[0].recordId).trim(), ambiguous: false, count: 1 };
+
+        var narrowed = filtered;
+        var role = String(options.roleHint || "").toLowerCase().trim();
+        var selfSex = String((selfMember && selfMember.sex) || "").toLowerCase().trim();
+        if (role === "father") {
+          var males = narrowed.filter(function(x) { return String(x.sex || "").toLowerCase().trim() === "male"; });
+          if (males.length === 1) return { id: String(males[0].id || males[0].recordId).trim(), ambiguous: false, count: 1 };
+          if (males.length > 0 && males.length < narrowed.length) narrowed = males;
+        } else if (role === "mother") {
+          var females = narrowed.filter(function(x) { return String(x.sex || "").toLowerCase().trim() === "female"; });
+          if (females.length === 1) return { id: String(females[0].id || females[0].recordId).trim(), ambiguous: false, count: 1 };
+          if (females.length > 0 && females.length < narrowed.length) narrowed = females;
+        } else if (role === "spouse" && (selfSex === "male" || selfSex === "female")) {
+          var targetSex = selfSex === "male" ? "female" : "male";
+          var opp = narrowed.filter(function(x) { return String(x.sex || "").toLowerCase().trim() === targetSex; });
+          if (opp.length === 1) return { id: String(opp[0].id || opp[0].recordId).trim(), ambiguous: false, count: 1 };
+          if (opp.length > 0 && opp.length < narrowed.length) narrowed = opp;
+        }
+
+        var selfLn = _normalizeRelText(selfMember && selfMember.lastName);
+        if ((role === "father" || role === "sibling") && selfLn) {
+          var sameLast = narrowed.filter(function(x) { return _normalizeRelText(x.lastName) === selfLn; });
+          if (sameLast.length === 1) return { id: String(sameLast[0].id || sameLast[0].recordId).trim(), ambiguous: false, count: 1 };
+          if (sameLast.length > 0 && sameLast.length < narrowed.length) narrowed = sameLast;
+        }
+
+        // Family-context disambiguation when multiple clan members share the same name
+        if (selfMember && narrowed.length > 1) {
+          var findInPoolById = function(refId) {
+            var cleanRef = String(refId || "").trim();
+            if (!cleanRef) return null;
+            var normRef = normMemberKey(cleanRef);
+            for (var pi = 0; pi < pool.length; pi++) {
+              var pm = pool[pi];
+              if (!pm) continue;
+              var pid = String(pm.id || pm.recordId || "").trim();
+              if (pid === cleanRef || (normRef && normMemberKey(pid) === normRef)) return pm;
+            }
+            return null;
+          };
+          if (role === "father" && selfMember.motherId) {
+            var motherRec = findInPoolById(selfMember.motherId);
+            var motherSpouseNorm = motherRec && motherRec.spouseId ? normMemberKey(motherRec.spouseId) : "";
+            if (motherSpouseNorm) {
+              var spouseHits = narrowed.filter(function(x) { return normMemberKey(x.id || x.recordId) === motherSpouseNorm; });
+              if (spouseHits.length === 1) return { id: String(spouseHits[0].id || spouseHits[0].recordId).trim(), ambiguous: false, count: 1 };
+            }
+          } else if (role === "mother" && selfMember.fatherId) {
+            var fatherRec = findInPoolById(selfMember.fatherId);
+            var fatherSpouseNorm = fatherRec && fatherRec.spouseId ? normMemberKey(fatherRec.spouseId) : "";
+            if (fatherSpouseNorm) {
+              var fSpouseHits = narrowed.filter(function(x) { return normMemberKey(x.id || x.recordId) === fatherSpouseNorm; });
+              if (fSpouseHits.length === 1) return { id: String(fSpouseHits[0].id || fSpouseHits[0].recordId).trim(), ambiguous: false, count: 1 };
+            }
+          }
+          if ((role === "father" || role === "mother") && Array.isArray(selfMember.siblingIds) && selfMember.siblingIds.length > 0) {
+            var parentField = role === "father" ? "fatherId" : "motherId";
+            var sibParentNorms = new Set();
+            for (var si = 0; si < selfMember.siblingIds.length; si++) {
+              var sRec = findInPoolById(selfMember.siblingIds[si]);
+              if (sRec && sRec[parentField]) sibParentNorms.add(normMemberKey(sRec[parentField]));
+            }
+            if (sibParentNorms.size > 0) {
+              var sibParentHits = narrowed.filter(function(x) { return sibParentNorms.has(normMemberKey(x.id || x.recordId)); });
+              if (sibParentHits.length === 1) return { id: String(sibParentHits[0].id || sibParentHits[0].recordId).trim(), ambiguous: false, count: 1 };
+            }
+          }
+          if (role === "sibling" && (selfMember.fatherId || selfMember.motherId)) {
+            var selfFNorm = selfMember.fatherId ? normMemberKey(selfMember.fatherId) : "";
+            var selfMNorm = selfMember.motherId ? normMemberKey(selfMember.motherId) : "";
+            var sharedParentHits = narrowed.filter(function(x) {
+              var mf = x.fatherId ? normMemberKey(x.fatherId) : "";
+              var mm = x.motherId ? normMemberKey(x.motherId) : "";
+              return (selfFNorm && mf === selfFNorm) || (selfMNorm && mm === selfMNorm);
+            });
+            if (sharedParentHits.length === 1) return { id: String(sharedParentHits[0].id || sharedParentHits[0].recordId).trim(), ambiguous: false, count: 1 };
+          }
+        }
+        return { id: null, ambiguous: true, count: narrowed.length };
+      }
+
+      function tryNameMatch(qRaw, allowFuzzy) {
+        var q = _normalizeRelText(qRaw);
+        if (!q) return { id: null, ambiguous: false, count: 0 };
+        var nonSelf = pool.filter(function(m) {
+          return m && !m.deleted && m.active !== false && !isSelf(m);
+        });
+
+        if (!allowFuzzy) {
+          var tiers = [
+            nonSelf.filter(function(m) {
+              var fn = _normalizeRelText(m.firstName);
+              var mn = _normalizeRelText(m.middleName);
+              var ln = _normalizeRelText(m.lastName);
+              var full3 = [fn, mn, ln].filter(Boolean).join(" ");
+              var alt = _normalizeRelText(m.fullName);
+              return (full3 && full3 === q) || (alt && alt === q);
+            }),
+            nonSelf.filter(function(m) {
+              var fn = _normalizeRelText(m.firstName);
+              var mn = _normalizeRelText(m.middleName);
+              var ln = _normalizeRelText(m.lastName);
+              var fl = fn && ln ? (fn + " " + ln) : "";
+              var fm = fn && mn ? (fn + " " + mn) : "";
+              return (fl && fl === q) || (fm && fm === q);
+            }),
+            nonSelf.filter(function(m) {
+              var mn = _normalizeRelText(m.middleName);
+              var ln = _normalizeRelText(m.lastName);
+              return mn && ln && (mn + " " + ln) === q;
+            }),
+            nonSelf.filter(function(m) {
+              var fn = _normalizeRelText(m.firstName);
+              return fn && fn === q;
+            }),
+            nonSelf.filter(function(m) {
+              var mn = _normalizeRelText(m.middleName);
+              var ln = _normalizeRelText(m.lastName);
+              return (mn && mn === q) || (ln && ln === q);
+            })
+          ];
+
+          for (var t = 0; t < tiers.length; t++) {
+            if (tiers[t].length === 0) continue;
+            var picked = pickFromCandidates(tiers[t]);
+            if (picked.id) return picked;
+            if (picked.ambiguous) return picked;
+          }
+
+          var qTokensExact = q.split(/\s+/).filter(Boolean);
+          if (qTokensExact.length === 3) {
+            var tierMidInit = nonSelf.filter(function(m) {
+              var fn = _normalizeRelText(m.firstName);
+              var mn = _normalizeRelText(m.middleName);
+              var ln = _normalizeRelText(m.lastName);
+              return Boolean(
+                fn && mn && ln &&
+                fn === qTokensExact[0] &&
+                (mn === qTokensExact[1] || (qTokensExact[1].length === 1 && mn.indexOf(qTokensExact[1]) === 0)) &&
+                ln === qTokensExact[2]
+              );
+            });
+            if (tierMidInit.length > 0) {
+              var pickedMid = pickFromCandidates(tierMidInit);
+              if (pickedMid.id) return pickedMid;
+              if (pickedMid.ambiguous) return pickedMid;
+            }
+          }
+          if (qTokensExact.length >= 2) {
+            var tierF = nonSelf.filter(function(m) {
+              var nameTokens = [m.firstName, m.middleName, m.lastName, m.fullName]
+                .map(function(p) { return _normalizeRelText(p); })
+                .filter(Boolean)
+                .join(" ")
+                .split(/\s+/)
+                .filter(Boolean);
+              if (nameTokens.length === 0) return false;
+              return qTokensExact.every(function(qt) {
+                return nameTokens.some(function(nt) {
+                  return nt === qt || (qt.length === 1 && nt.indexOf(qt) === 0);
+                });
+              });
+            });
+            if (tierF.length > 1) {
+              var fnLnMatched = tierF.filter(function(m) {
+                var flTokens = [m.firstName, m.lastName]
+                  .map(function(p) { return _normalizeRelText(p); })
+                  .filter(Boolean)
+                  .join(" ")
+                  .split(/\s+/)
+                  .filter(Boolean);
+                return flTokens.length >= 2 && qTokensExact.every(function(qt) {
+                  return flTokens.some(function(nt) { return nt === qt; });
+                });
+              });
+              if (fnLnMatched.length > 0 && fnLnMatched.length < tierF.length) {
+                var pickedFnLn = pickFromCandidates(fnLnMatched);
+                if (pickedFnLn.id) return pickedFnLn;
+                if (pickedFnLn.ambiguous) return pickedFnLn;
+              }
+            }
+            if (tierF.length > 0) {
+              var pickedF = pickFromCandidates(tierF);
+              if (pickedF.id) return pickedF;
+              if (pickedF.ambiguous) return pickedF;
+            }
+          }
+          return { id: null, ambiguous: false, count: 0 };
+        }
+
+        // Tier G: Fuzzy Name Similarity (>= 75%) for typo-tolerant association
+        // (e.g., "Deonatu Vicent Malt" -> "Deodatus Vincent Maliti", "Vicent"/"vince"/"Vice" -> "Vincent")
+        var qTokens = q.split(/\s+/).filter(Boolean);
+        if (qTokens.length === 0) return { id: null, ambiguous: false, count: 0 };
+
+        function evaluateFuzzyBucket(scored) {
+          var valid = scored.filter(function(item) { return item.score >= _FUZZY_NAME_MATCH_THRESHOLD; });
+          if (valid.length === 0) return { id: null, ambiguous: false, count: 0 };
+          valid.sort(function(a, b) { return b.score - a.score; });
+          var topScore = valid[0].score;
+          var topCands = valid
+            .filter(function(item) { return (topScore - item.score) <= 0.035; })
+            .map(function(item) { return item.member; });
+          return pickFromCandidates(topCands);
+        }
+
+        if (qTokens.length >= 3) {
+          var g1 = nonSelf.map(function(m) {
+            var fn = _normalizeRelText(m.firstName);
+            var mn = _normalizeRelText(m.middleName);
+            var ln = _normalizeRelText(m.lastName);
+            var parts3 = [fn, mn, ln].filter(Boolean).join(" ").split(/\s+/).filter(Boolean);
+            var altParts = _normalizeRelText(m.fullName).split(/\s+/).filter(Boolean);
+            var best = 0;
+            if (parts3.length === qTokens.length) best = Math.max(best, _scoreOrderedTokenSequence(qTokens, parts3));
+            if (altParts.length === qTokens.length) best = Math.max(best, _scoreOrderedTokenSequence(qTokens, altParts));
+            if (parts3.length > qTokens.length) {
+              best = Math.max(best, _scoreOrderedTokenSequence(qTokens, parts3.slice(0, qTokens.length)));
+            }
+            return { member: m, score: best };
+          });
+          var rG1 = evaluateFuzzyBucket(g1);
+          if (rG1.id || rG1.ambiguous) return rG1;
+
+          var g2 = nonSelf.map(function(m) {
+            var allToks = [m.firstName, m.middleName, m.lastName, m.fullName]
+              .map(function(p) { return _normalizeRelText(p); })
+              .filter(Boolean)
+              .join(" ")
+              .split(/\s+/)
+              .filter(Boolean);
+            var uniqToks = Array.from(new Set(allToks));
+            return { member: m, score: _scoreUnorderedTokenSubset(qTokens, uniqToks) };
+          });
+          var rG2 = evaluateFuzzyBucket(g2);
+          if (rG2.id || rG2.ambiguous) return rG2;
+        } else if (qTokens.length === 2) {
+          var g21 = nonSelf.map(function(m) {
+            var fn = _normalizeRelText(m.firstName);
+            var mn = _normalizeRelText(m.middleName);
+            var ln = _normalizeRelText(m.lastName);
+            var fnToks = fn ? fn.split(/\s+/).filter(Boolean) : [];
+            var best = 0;
+            if (fn && ln && fnToks.length === 1) best = Math.max(best, _scoreOrderedTokenSequence(qTokens, [fn, ln]));
+            if (fn && mn && fnToks.length === 1) best = Math.max(best, _scoreOrderedTokenSequence(qTokens, [fn, mn]));
+            if (fnToks.length >= 2) best = Math.max(best, _scoreOrderedTokenSequence(qTokens, [fnToks[0], fnToks[1]]));
+            if (fnToks.length >= 1 && ln) best = Math.max(best, _scoreOrderedTokenSequence(qTokens, [fnToks[0], ln]));
+            return { member: m, score: best };
+          });
+          var rG21 = evaluateFuzzyBucket(g21);
+          if (rG21.id || rG21.ambiguous) return rG21;
+
+          var g22 = nonSelf.map(function(m) {
+            var mn = _normalizeRelText(m.middleName);
+            var ln = _normalizeRelText(m.lastName);
+            return { member: m, score: (mn && ln) ? _scoreOrderedTokenSequence(qTokens, [mn, ln]) : 0 };
+          });
+          var rG22 = evaluateFuzzyBucket(g22);
+          if (rG22.id || rG22.ambiguous) return rG22;
+
+          var g23fl = nonSelf.map(function(m) {
+            var fn = _normalizeRelText(m.firstName);
+            var ln = _normalizeRelText(m.lastName);
+            var flToks = [fn, ln].filter(Boolean).join(" ").split(/\s+/).filter(Boolean);
+            return { member: m, score: flToks.length >= 2 ? _scoreUnorderedTokenSubset(qTokens, Array.from(new Set(flToks))) : 0 };
+          });
+          var rG23fl = evaluateFuzzyBucket(g23fl);
+          if (rG23fl.id || rG23fl.ambiguous) return rG23fl;
+
+          var g23 = nonSelf.map(function(m) {
+            var allToks = [m.firstName, m.middleName, m.lastName, m.fullName]
+              .map(function(p) { return _normalizeRelText(p); })
+              .filter(Boolean)
+              .join(" ")
+              .split(/\s+/)
+              .filter(Boolean);
+            var uniqToks = Array.from(new Set(allToks));
+            return { member: m, score: _scoreUnorderedTokenSubset(qTokens, uniqToks) };
+          });
+          var rG23 = evaluateFuzzyBucket(g23);
+          if (rG23.id || rG23.ambiguous) return rG23;
+        } else if (q.length >= 3) {
+          var g11 = nonSelf.map(function(m) {
+            var fn = _normalizeRelText(m.firstName);
+            var fnFirstTok = fn ? fn.split(/\s+/)[0] : "";
+            var alt = _normalizeRelText(m.fullName);
+            var best = 0;
+            if (fn && fn.indexOf(" ") === -1) best = Math.max(best, _computeFuzzyTokenSimilarity(q, fn));
+            else if (fnFirstTok) best = Math.max(best, _computeFuzzyTokenSimilarity(q, fnFirstTok));
+            if (alt && alt.indexOf(" ") === -1) best = Math.max(best, _computeFuzzyTokenSimilarity(q, alt));
+            return { member: m, score: best };
+          });
+          var rG11 = evaluateFuzzyBucket(g11);
+          if (rG11.id || rG11.ambiguous) return rG11;
+
+          var g12 = nonSelf.map(function(m) {
+            var mn = _normalizeRelText(m.middleName);
+            var ln = _normalizeRelText(m.lastName);
+            var sMn = (mn && mn.indexOf(" ") === -1) ? _computeFuzzyTokenSimilarity(q, mn) : 0;
+            var sLn = (ln && ln.indexOf(" ") === -1) ? _computeFuzzyTokenSimilarity(q, ln) : 0;
+            return { member: m, score: Math.max(sMn, sLn) };
+          });
+          var rG12 = evaluateFuzzyBucket(g12);
+          if (rG12.id || rG12.ambiguous) return rG12;
+        }
+
+        return { id: null, ambiguous: false, count: 0 };
+      }
+
+      // Phase 1: Exact name matching (with and without honorific prefix)
+      var hit = tryNameMatch(candidateText, false);
+      if (hit.id) return finish(hit.id, "matched", 1);
+      if (hit.ambiguous) return finish("", "ambiguous", hit.count);
+
+      var stripped = _stripRelHonorific(candidateText);
+      var hasStrippedDiff = Boolean(stripped && stripped.toLowerCase() !== candidateText.toLowerCase());
+      if (hasStrippedDiff) {
+        var sHit = tryNameMatch(stripped, false);
+        if (sHit.id) return finish(sHit.id, "matched", 1);
+        if (sHit.ambiguous) return finish("", "ambiguous", sHit.count);
+      }
+
+      // Phase 2: Fuzzy name similarity matching (>= 75%) when exact match found no candidate
+      var fuzzyQuery = hasStrippedDiff ? stripped : candidateText;
+      var fHit = tryNameMatch(fuzzyQuery, true);
+      if (fHit.id) return finish(fHit.id, "matched", 1);
+      if (fHit.ambiguous) return finish("", "ambiguous", fHit.count);
+
+      return finish("", "unmatched", 0);
+    }
+    window.resolveClanMemberReference = resolveClanMemberReference;
+
+    var _isResolvingClientRels = false;
+    function resolveAllClientRecordRelationships(list, opts) {
+      opts = opts || {};
+      var pool = Array.isArray(list) ? list : (Array.isArray(records) ? records : []);
+      if (_isResolvingClientRels || pool.length === 0) return false;
+      _isResolvingClientRels = true;
+      var anyChanged = false;
+      try {
+        var byCanonId = new Map();
+        for (var i = 0; i < pool.length; i++) {
+          var item = pool[i];
+          if (!item || item.deleted || item.active === false) continue;
+          var cid = item.id ? extractMemberRefId(item.id) : "";
+          if (cid) byCanonId.set(cid, item);
+          if (item.id && item.id !== cid) byCanonId.set(item.id, item);
+        }
+
+        function hasParentPath(startId, targetId, depthLeft, seen) {
+          if (!startId || !targetId || depthLeft <= 0) return false;
+          if (startId === targetId) return true;
+          if (seen[startId]) return false;
+          seen[startId] = true;
+          var pRec = byCanonId.get(startId);
+          if (!pRec) return false;
+          var pf = pRec.fatherId ? extractMemberRefId(pRec.fatherId) : "";
+          var pm = pRec.motherId ? extractMemberRefId(pRec.motherId) : "";
+          return (pf && hasParentPath(pf, targetId, depthLeft - 1, seen)) ||
+                 (pm && hasParentPath(pm, targetId, depthLeft - 1, seen));
+        }
+
+        for (var k = 0; k < pool.length; k++) {
+          var m = pool[k];
+          if (!m || m.deleted || m.active === false) continue;
+          var selfId = m.id ? extractMemberRefId(m.id) : "";
+          var selfNorm = selfId ? normMemberKey(selfId) : "";
+
+          var rawFather = String(
+            Object.prototype.hasOwnProperty.call(m, "fatherId")
+              ? (m.fatherId || "")
+              : (m.father || m.fatherName || m["Father Profile"] || "")
+          ).trim();
+          if (rawFather) {
+            var rf = resolveClanMemberReference(rawFather, pool, {
+              selfMember: m,
+              roleHint: "father",
+              skipDynamicClanRanking: !!opts.skipDynamicClanRanking
+            });
+            if (rf && rf !== selfId && (!selfNorm || normMemberKey(rf) !== selfNorm) && !hasParentPath(rf, selfId, 20, {})) {
+              if (m.fatherId !== rf) { m.fatherId = rf; anyChanged = true; }
+            }
+          }
+
+          var rawMother = String(
+            Object.prototype.hasOwnProperty.call(m, "motherId")
+              ? (m.motherId || "")
+              : (m.mother || m.motherName || m["Mother Profile"] || "")
+          ).trim();
+          if (rawMother) {
+            var rm = resolveClanMemberReference(rawMother, pool, {
+              selfMember: m,
+              roleHint: "mother",
+              skipDynamicClanRanking: !!opts.skipDynamicClanRanking
+            });
+            if (rm && rm !== selfId && (!selfNorm || normMemberKey(rm) !== selfNorm) && !hasParentPath(rm, selfId, 20, {})) {
+              if (m.motherId !== rm) { m.motherId = rm; anyChanged = true; }
+            }
+          }
+
+          var rawSpouse = String(
+            Object.prototype.hasOwnProperty.call(m, "spouseId")
+              ? (m.spouseId || "")
+              : (m.spouse || m.spouseName || m["Spouse Profile"] || "")
+          ).trim();
+          if (rawSpouse) {
+            var rsp = resolveClanMemberReference(rawSpouse, pool, {
+              selfMember: m,
+              roleHint: "spouse",
+              skipDynamicClanRanking: !!opts.skipDynamicClanRanking
+            });
+            if (rsp && rsp !== selfId && (!selfNorm || normMemberKey(rsp) !== selfNorm)) {
+              if (m.spouseId !== rsp) { m.spouseId = rsp; anyChanged = true; }
+            }
+          }
+
+          var rawSibInput = Object.prototype.hasOwnProperty.call(m, "siblingIds")
+            ? m.siblingIds
+            : (m.siblings || m["Sibling Profiles"]);
+          if (rawSibInput && (Array.isArray(rawSibInput) ? rawSibInput.length > 0 : String(rawSibInput).trim() !== "")) {
+            var sibTokens = normalizeClientSiblingIds(rawSibInput, selfId);
+            var resolvedSibs = [];
+            var seenSibs = new Set();
+            for (var sIdx = 0; sIdx < sibTokens.length; sIdx++) {
+              var tok = sibTokens[sIdx];
+              var rs = resolveClanMemberReference(tok, pool, {
+                selfMember: m,
+                roleHint: "sibling",
+                skipDynamicClanRanking: !!opts.skipDynamicClanRanking
+              }) || tok;
+              if (!rs || rs === selfId || (selfNorm && normMemberKey(rs) === selfNorm)) continue;
+              if (!seenSibs.has(rs)) {
+                seenSibs.add(rs);
+                resolvedSibs.push(rs);
+              }
+            }
+            var curSibs = Array.isArray(m.siblingIds) ? m.siblingIds : [];
+            if (resolvedSibs.length !== curSibs.length || resolvedSibs.some(function(v, idx) { return v !== curSibs[idx]; })) {
+              m.siblingIds = resolvedSibs;
+              anyChanged = true;
+            }
+          }
+        }
+
+        if (opts.symmetrize !== false) {
+          var skipSpPairs = opts.skipSpousePairs instanceof Set ? opts.skipSpousePairs : null;
+          var skipSpTargets = opts.skipSpouseTargets instanceof Set ? opts.skipSpouseTargets : null;
+          var skipSibPairs = opts.skipSiblingPairs instanceof Set ? opts.skipSiblingPairs : null;
+          for (var j = 0; j < pool.length; j++) {
+            var rec = pool[j];
+            if (!rec || rec.deleted || rec.active === false || !rec.id) continue;
+            var rid = extractMemberRefId(rec.id);
+            var rNorm = normMemberKey(rid);
+            if (rec.spouseId) {
+              var spId = extractMemberRefId(rec.spouseId);
+              var spNorm = normMemberKey(spId);
+              var spTarget = byCanonId.get(spId);
+              var spPairBlocked = Boolean(
+                (skipSpPairs && rNorm && spNorm && skipSpPairs.has(rNorm + "|" + spNorm)) ||
+                (skipSpTargets && spNorm && skipSpTargets.has(spNorm))
+              );
+              if (spTarget && spTarget.id !== rid && !spTarget.spouseId && !spPairBlocked) {
+                spTarget.spouseId = rid;
+                anyChanged = true;
+              }
+            }
+            if (Array.isArray(rec.siblingIds) && rec.siblingIds.length > 0) {
+              for (var rIdx = 0; rIdx < rec.siblingIds.length; rIdx++) {
+                var sibId = extractMemberRefId(rec.siblingIds[rIdx]);
+                var sibNorm = normMemberKey(sibId);
+                if (skipSibPairs && rNorm && sibNorm && skipSibPairs.has(rNorm + "|" + sibNorm)) continue;
+                var sibTarget = byCanonId.get(sibId);
+                if (sibTarget && sibTarget.id !== rid) {
+                  if (!Array.isArray(sibTarget.siblingIds)) sibTarget.siblingIds = [];
+                  if (sibTarget.siblingIds.indexOf(rid) === -1) {
+                    sibTarget.siblingIds.push(rid);
+                    anyChanged = true;
+                  }
+                }
+              }
+            }
+          }
+        }
+      } finally {
+        _isResolvingClientRels = false;
+      }
+      return anyChanged;
+    }
+    window.resolveAllClientRecordRelationships = resolveAllClientRecordRelationships;
+
     function pushUniqueChild(mapObj, key, childRec) {
       if (!key || !childRec) return;
       if (!mapObj.has(key)) mapObj.set(key, []);
@@ -17876,6 +19080,12 @@ SiaraMaina Clan Council & Administration`;
           if (fClean !== r.fatherId) pushUniqueChild(_childrenIndexMap, r.fatherId, r);
           var fNorm = normMemberKey(fClean);
           if (fNorm) pushUniqueChild(_normChildrenIndexMap, fNorm, r);
+          var fRes = resolveClanMemberReference(r.fatherId, records, { selfMember: r, roleHint: "father", skipDynamicClanRanking: true });
+          if (fRes && fRes !== fClean && fRes !== cleanSelf && (!cleanSpouse || fRes !== cleanSpouse)) {
+            pushUniqueChild(_childrenIndexMap, fRes, r);
+            var fResNorm = normMemberKey(fRes);
+            if (fResNorm) pushUniqueChild(_normChildrenIndexMap, fResNorm, r);
+          }
         }
       }
       if (r.motherId) {
@@ -17885,6 +19095,12 @@ SiaraMaina Clan Council & Administration`;
           if (mClean !== r.motherId) pushUniqueChild(_childrenIndexMap, r.motherId, r);
           var mNorm = normMemberKey(mClean);
           if (mNorm) pushUniqueChild(_normChildrenIndexMap, mNorm, r);
+          var mRes = resolveClanMemberReference(r.motherId, records, { selfMember: r, roleHint: "mother", skipDynamicClanRanking: true });
+          if (mRes && mRes !== mClean && mRes !== cleanSelf && (!cleanSpouse || mRes !== cleanSpouse)) {
+            pushUniqueChild(_childrenIndexMap, mRes, r);
+            var mResNorm = normMemberKey(mRes);
+            if (mResNorm) pushUniqueChild(_normChildrenIndexMap, mResNorm, r);
+          }
         }
       }
     }
@@ -17913,6 +19129,9 @@ SiaraMaina Clan Council & Administration`;
       _indexedRecordsLen = Array.isArray(records) ? records.length : 0;
 
       if (Array.isArray(records)) {
+        if (typeof resolveAllClientRecordRelationships === "function") {
+          resolveAllClientRecordRelationships(records, { skipDynamicClanRanking: true, symmetrize: false });
+        }
         for (var i = 0; i < records.length; i++) {
           var r = records[i];
           if (r && r.id) {
@@ -17924,16 +19143,24 @@ SiaraMaina Clan Council & Administration`;
             if (normSelfId && !_normRecordIndexMap.has(normSelfId)) _normRecordIndexMap.set(normSelfId, r);
             var normRecId = r.recordId ? normMemberKey(r.recordId) : "";
             if (normRecId && !_normRecordIndexMap.has(normRecId)) _normRecordIndexMap.set(normRecId, r);
-
-            indexRecordParentLinks(r);
-            if (r.siblingIds && (Array.isArray(r.siblingIds) ? r.siblingIds.length : String(r.siblingIds).trim())) {
-              var sibList = normalizeClientSiblingIds(r.siblingIds, cleanSelfId);
+          }
+        }
+        for (var k = 0; k < records.length; k++) {
+          var recItem = records[k];
+          if (recItem && recItem.id) {
+            var cleanRecSelfId = extractMemberRefId(recItem.id);
+            indexRecordParentLinks(recItem);
+            if (recItem.siblingIds && (Array.isArray(recItem.siblingIds) ? recItem.siblingIds.length : String(recItem.siblingIds).trim())) {
+              var sibList = normalizeClientSiblingIds(recItem.siblingIds, cleanRecSelfId);
               for (var sIdx = 0; sIdx < sibList.length; sIdx++) {
                 var targetSib = sibList[sIdx];
-                if (!targetSib || targetSib === cleanSelfId) continue;
-                pushUniqueChild(_reverseSiblingIndexMap, targetSib, r);
-                var normSib = normMemberKey(targetSib);
-                if (normSib) pushUniqueChild(_normReverseSiblingIndexMap, normSib, r);
+                if (!targetSib || targetSib === cleanRecSelfId) continue;
+                var resolvedSib = _recordIndexMap.has(targetSib)
+                  ? targetSib
+                  : (resolveClanMemberReference(targetSib, records, { selfMember: recItem, roleHint: "sibling", skipDynamicClanRanking: true }) || targetSib);
+                pushUniqueChild(_reverseSiblingIndexMap, resolvedSib, recItem);
+                var normSib = normMemberKey(resolvedSib);
+                if (normSib) pushUniqueChild(_normReverseSiblingIndexMap, normSib, recItem);
               }
             }
           }
@@ -17976,6 +19203,17 @@ SiaraMaina Clan Council & Administration`;
             _recordIndexMap.set(cleanId, rec);
             if (targetNorm) _normRecordIndexMap.set(targetNorm, rec);
             return rec;
+          }
+        }
+        var fallbackResolvedId = resolveClanMemberReference(id, records);
+        if (fallbackResolvedId) {
+          var fbRec = _recordIndexMap.get(fallbackResolvedId) || records.find(function(r) {
+            return r && (r.id === fallbackResolvedId || r.recordId === fallbackResolvedId);
+          }) || null;
+          if (fbRec) {
+            _recordIndexMap.set(id, fbRec);
+            if (cleanId) _recordIndexMap.set(cleanId, fbRec);
+            return fbRec;
           }
         }
       }
@@ -18245,10 +19483,10 @@ SiaraMaina Clan Council & Administration`;
             var parsed = JSON.parse(trimmed);
             arr = Array.isArray(parsed) ? parsed : [trimmed];
           } catch (e) {
-            arr = trimmed.split(/[;,]/);
+            arr = trimmed.split(/[;,\r\n]+/);
           }
         } else {
-          arr = trimmed.split(/[;,]/);
+          arr = trimmed.split(/[;,\r\n]+/);
         }
       }
       var seen = new Set();
@@ -18316,26 +19554,9 @@ SiaraMaina Clan Council & Administration`;
       return escapeHtml(names.length ? names.join(", ") : "Not Recorded");
     }
     function reconcileSiblingParents() {
-      var changed = false;
-      records.forEach(function(record) {
-        if (!record || !record.id) return;
-        var cleanRec = extractMemberRefId(record.id);
-        var cleanSpouse = record.spouseId ? extractMemberRefId(record.spouseId) : "";
-        siblingRecords(record).forEach(function(sibling) {
-          if (!sibling) return;
-          var sibF = sibling.fatherId ? extractMemberRefId(sibling.fatherId) : "";
-          var sibM = sibling.motherId ? extractMemberRefId(sibling.motherId) : "";
-          if (!record.fatherId && sibF && sibF !== cleanRec && sibF !== cleanSpouse) {
-            record.fatherId = sibling.fatherId;
-            changed = true;
-          }
-          if (!record.motherId && sibM && sibM !== cleanRec && sibM !== cleanSpouse) {
-            record.motherId = sibling.motherId;
-            changed = true;
-          }
-        });
-      });
-      return changed;
+      // Preserve explicit per-member fatherId/motherId from Google Sheets & Profile edits:
+      // never overwrite a cleared/blank parent field using another sibling's parents (prevents stale parent resurrection & respects half-siblings).
+      return false;
     }
 
     function seniorityCompare(first, second) {
@@ -18356,19 +19577,23 @@ SiaraMaina Clan Council & Administration`;
       if (record.id === "ngowi1") return 1;
 
       var visited = trail || {};
-      if (visited[record.id]) return 1;
+      var selfClean = (typeof extractMemberRefId === "function" && record.id) ? extractMemberRefId(record.id) : record.id;
+      if (visited[record.id] || (selfClean && visited[selfClean])) return 1;
       visited[record.id] = true;
+      if (selfClean) visited[selfClean] = true;
 
       // 1. Biological parent resolution (Father / Mother)
       var parentGenerations = [record.fatherId, record.motherId].map(function(parentId) {
-        return parentId && findRecord(parentId) ? biologicalGeneration(findRecord(parentId), Object.assign({}, visited)) : 0;
+        var pRec = parentId ? findRecord(parentId) : null;
+        return pRec ? biologicalGeneration(pRec, Object.assign({}, visited)) : 0;
       });
       var maxParent = Math.max.apply(null, parentGenerations);
       if (maxParent > 0) return maxParent + 1;
 
       // 2. Spouse generation parity for married members without direct recorded parents
-      if (record.spouseId && findRecord(record.spouseId) && !visited[record.spouseId]) {
-        var sp = findRecord(record.spouseId);
+      var sp = record.spouseId ? findRecord(record.spouseId) : null;
+      var spKey = sp && sp.id ? extractMemberRefId(sp.id) : "";
+      if (sp && spKey && !visited[spKey] && !visited[sp.id]) {
         if (sp.fatherId || sp.motherId) {
           return biologicalGeneration(sp, Object.assign({}, visited));
         }
@@ -18409,21 +19634,26 @@ SiaraMaina Clan Council & Administration`;
       if (_clanRankingCache && _clanRankingCache.length === (records || []).length) {
         return _clanRankingCache;
       }
-      var ranked = (records || []).slice().sort(function(first, second) {
-        var generationDifference = generationNumber(first) - generationNumber(second);
-        return generationDifference || seniorityCompare(first, second);
-      });
-      _clanRankingCache = ranked;
-      _clanNumberIndexMap.clear();
-      for (var idx = 0; idx < ranked.length; idx++) {
-        var rec = ranked[idx];
-        if (rec) {
-          var numStr = "CLAN " + String(idx + 1).padStart(6, "0");
-          if (rec.id) _clanNumberIndexMap.set(rec.id, numStr);
-          if (rec.recordId) _clanNumberIndexMap.set(rec.recordId, numStr);
+      _isBuildingClanRanking = true;
+      try {
+        var ranked = (records || []).slice().sort(function(first, second) {
+          var generationDifference = generationNumber(first) - generationNumber(second);
+          return generationDifference || seniorityCompare(first, second);
+        });
+        _clanRankingCache = ranked;
+        _clanNumberIndexMap.clear();
+        for (var idx = 0; idx < ranked.length; idx++) {
+          var rec = ranked[idx];
+          if (rec) {
+            var numStr = "CLAN " + String(idx + 1).padStart(6, "0");
+            if (rec.id) _clanNumberIndexMap.set(rec.id, numStr);
+            if (rec.recordId) _clanNumberIndexMap.set(rec.recordId, numStr);
+          }
         }
+        return ranked;
+      } finally {
+        _isBuildingClanRanking = false;
       }
-      return ranked;
     }
 
     function clanMemberNumber(record) {
@@ -18465,25 +19695,30 @@ SiaraMaina Clan Council & Administration`;
       var visited = {};
       while (queue.length) {
         var current = queue.shift();
-        if (!current || !current.id || visited[current.id]) continue;
-        visited[current.id] = true;
+        if (!current || !current.id) continue;
         var person = (typeof findRecord === "function") ? findRecord(current.id) : null;
         if (!person && Array.isArray(records)) {
           person = records.find(function(r) { return r && (r.id === current.id || r.recordId === current.id); });
         }
         if (!person) continue;
-        output[current.id] = current.distance;
+        var canonPid = (typeof extractMemberRefId === "function" && person.id) ? extractMemberRefId(person.id) : current.id;
+        if (visited[canonPid]) continue;
+        visited[canonPid] = true;
+        output[canonPid] = current.distance;
+        if (current.id !== canonPid && output[current.id] === undefined) output[current.id] = current.distance;
         if (person.fatherId) {
-          queue.push({
-            id: (typeof extractMemberRefId === "function") ? extractMemberRefId(person.fatherId) : person.fatherId,
-            distance: current.distance + 1
-          });
+          var fRecMap = (typeof findRecord === "function") ? findRecord(person.fatherId) : null;
+          var nextFid = fRecMap && fRecMap.id
+            ? ((typeof extractMemberRefId === "function") ? extractMemberRefId(fRecMap.id) : fRecMap.id)
+            : ((typeof extractMemberRefId === "function") ? extractMemberRefId(person.fatherId) : person.fatherId);
+          if (nextFid && !visited[nextFid]) queue.push({ id: nextFid, distance: current.distance + 1 });
         }
         if (person.motherId) {
-          queue.push({
-            id: (typeof extractMemberRefId === "function") ? extractMemberRefId(person.motherId) : person.motherId,
-            distance: current.distance + 1
-          });
+          var mRecMap = (typeof findRecord === "function") ? findRecord(person.motherId) : null;
+          var nextMid = mRecMap && mRecMap.id
+            ? ((typeof extractMemberRefId === "function") ? extractMemberRefId(mRecMap.id) : mRecMap.id)
+            : ((typeof extractMemberRefId === "function") ? extractMemberRefId(person.motherId) : person.motherId);
+          if (nextMid && !visited[nextMid]) queue.push({ id: nextMid, distance: current.distance + 1 });
         }
       }
       if (cleanId) _ancestorMapCache.set(cleanId, output);
@@ -20557,6 +21792,15 @@ updateInviteLink();
       if (_childrenIndexMap.has(id)) return _childrenIndexMap.get(id) || [];
       var normId = (typeof normMemberKey === "function") ? normMemberKey(cleanId) : String(cleanId || "").trim().replace(/\s+/g, "-").toLowerCase();
       if (normId && _normChildrenIndexMap.has(normId)) return _normChildrenIndexMap.get(normId) || [];
+      if (typeof findRecord === "function") {
+        var resolvedRec = findRecord(id);
+        if (resolvedRec && resolvedRec.id) {
+          var resClean = (typeof extractMemberRefId === "function") ? extractMemberRefId(resolvedRec.id) : resolvedRec.id;
+          if (_childrenIndexMap.has(resClean)) return _childrenIndexMap.get(resClean) || [];
+          var resNorm = (typeof normMemberKey === "function") ? normMemberKey(resClean) : "";
+          if (resNorm && _normChildrenIndexMap.has(resNorm)) return _normChildrenIndexMap.get(resNorm) || [];
+        }
+      }
       return [];
     }
 
@@ -20587,6 +21831,7 @@ updateInviteLink();
 
     window.switchDrawerTab = function(tabName) {
       var tabs = ["overview", "ancestors", "descendants", "kinship"];
+      if (tabs.includes(tabName)) window._openMemberDetailTab = tabName;
       tabs.forEach(function(t) {
         var btn = document.getElementById("dTabBtn_" + t);
         var pane = document.getElementById("dTabPane_" + t);
@@ -20601,6 +21846,8 @@ updateInviteLink();
     };
 
     window.closeMemberDetailDrawer = function(immediate) {
+      window._openMemberDetailId = "";
+      window._openMemberDetailTab = "overview";
       var overlay = document.getElementById("memberDetailDrawerOverlay");
       if (!overlay) return;
       overlay.classList.remove("active");
@@ -20622,7 +21869,7 @@ updateInviteLink();
       }, 180);
     };
 
-    window.openMemberDetailModal = function(memberId, initialTab) {
+    window.openMemberDetailModal = function(memberId, initialTab, opts) {
       var r = findRecord(memberId);
       if (!r) {
         if (typeof showToast === "function") showToast("⚠️ Member record not found.");
@@ -20632,6 +21879,9 @@ updateInviteLink();
       var existing = document.getElementById("memberDetailDrawerOverlay");
       if (existing) existing.remove();
 
+      window._openMemberDetailId = r.id;
+      window._openMemberDetailTab = (initialTab && ["overview", "ancestors", "descendants", "kinship"].includes(initialTab)) ? initialTab : "overview";
+
       var defaultAvatar = STATIC_DEFAULT_AVATAR;
       var imgUrl = (r.photo && r.photo.trim()) ? r.photo : defaultAvatar;
       var father = findRecord(r.fatherId);
@@ -20639,17 +21889,24 @@ updateInviteLink();
       var spouse = findRecord(r.spouseId);
       var children = childrenOf(r.id);
       
-      // Calculate Siblings (shared father or mother)
+      // Calculate Siblings (shared resolved father/mother + explicit/reverse sibling links)
       var siblingsMap = new Map();
-      if (r.fatherId) {
-        childrenOf(r.fatherId).forEach(function(s) { if (s.id !== r.id) siblingsMap.set(s.id, s); });
+      var fatherChildSource = (father && father.id) ? father.id : r.fatherId;
+      var motherChildSource = (mother && mother.id) ? mother.id : r.motherId;
+      if (fatherChildSource) {
+        childrenOf(fatherChildSource).forEach(function(s) { if (s.id !== r.id) siblingsMap.set(s.id, s); });
       }
-      if (r.motherId) {
-        childrenOf(r.motherId).forEach(function(s) { if (s.id !== r.id) siblingsMap.set(s.id, s); });
+      if (motherChildSource) {
+        childrenOf(motherChildSource).forEach(function(s) { if (s.id !== r.id) siblingsMap.set(s.id, s); });
       }
       if (Array.isArray(r.siblingIds)) {
         r.siblingIds.forEach(function(sId) {
           var s = findRecord(sId);
+          if (s && s.id !== r.id) siblingsMap.set(s.id, s);
+        });
+      }
+      if (typeof siblingRecords === "function") {
+        siblingRecords(r).forEach(function(s) {
           if (s && s.id !== r.id) siblingsMap.set(s.id, s);
         });
       }
@@ -21142,6 +22399,24 @@ updateInviteLink();
                          document.webkitFullscreenElement || 
                          (document.getElementById("treePage") && (document.getElementById("treePage").classList.contains("tree-theater-mode") || document.getElementById("treePage").classList.contains("active")) ? document.getElementById("treePage") : document.body);
 
+      overlay.dataset.memberId = String(r.id || "");
+      overlay.dataset.memberSnapKey = JSON.stringify({
+        id: r.id,
+        fn: r.firstName || "",
+        mn: r.middleName || "",
+        ln: r.lastName || "",
+        f: r.fatherId || "",
+        m: r.motherId || "",
+        s: r.spouseId || "",
+        sib: Array.isArray(r.siblingIds) ? r.siblingIds.slice().sort() : [],
+        calcSib: siblings.map(function(x) { return x.id; }).sort(),
+        ch: children.map(function(x) { return x.id; }).sort(),
+        occ: r.occupation || "",
+        loc: r.location || "",
+        dec: Boolean(r.deceased),
+        nar: r.narrative || ""
+      });
+
       targetParent.appendChild(overlay);
 
       // Dismiss on Escape key
@@ -21156,6 +22431,23 @@ updateInviteLink();
       // Switch to initial tab if requested
       if (initialTab && ["overview", "ancestors", "descendants", "kinship"].includes(initialTab)) {
         switchDrawerTab(initialTab);
+      }
+
+      // Quietly fetch fresh Google Sheets / backend state when opening a member drawer so recent dissociations/edits appear immediately
+      if (!(opts && opts.fromLiveRefresh) && typeof loadInbuiltBackendData === "function" && !window._googleSheetsSyncPaused) {
+        var nowDrawerMs = Date.now();
+        var lastDrawerRefresh = Number(window._lastDetailDrawerSheetCheckAt || 0);
+        if (nowDrawerMs - lastDrawerRefresh > 4000 && (!window._inFlightFirestoreWriteIds || window._inFlightFirestoreWriteIds.size === 0)) {
+          window._lastDetailDrawerSheetCheckAt = nowDrawerMs;
+          setTimeout(function() {
+            try {
+              var stillOverlay = document.getElementById("memberDetailDrawerOverlay");
+              if (stillOverlay && window._openMemberDetailId === r.id) {
+                loadInbuiltBackendData({ force: true });
+              }
+            } catch (_bgDrawerErr) {}
+          }, 60);
+        }
       }
     };
 
@@ -31375,20 +32667,27 @@ setVal("deathAge", ageAtDeath(draft));
 
     function populateMemberSelect(id, excludeId) {
       var select = document.getElementById(id);
+      if (!select) return;
+
+      var exclClean = excludeId ? (typeof extractMemberRefId === "function" ? extractMemberRefId(excludeId) : String(excludeId).trim()) : "";
+      var exclNorm = exclClean ? (typeof canonicalMemberIdKey === "function" ? canonicalMemberIdKey(exclClean) : exclClean.toLowerCase()) : "";
 
       select.innerHTML = '<option value="">Not Recorded</option>';
 
-      records
+      (Array.isArray(records) ? records : [])
         .slice()
         .sort(function(a, b) {
           return fullName(a).localeCompare(fullName(b));
         })
         .forEach(function(record) {
-          if (record.id === excludeId) return;
+          if (!record || !record.id) return;
+          var recClean = (typeof extractMemberRefId === "function") ? extractMemberRefId(record.id) : String(record.id).trim();
+          var recNorm = (typeof canonicalMemberIdKey === "function") ? canonicalMemberIdKey(recClean) : recClean.toLowerCase();
+          if (exclClean && (record.id === excludeId || recClean === exclClean || (exclNorm && recNorm === exclNorm))) return;
 
           select.innerHTML += `
-            <option value="${record.id}">
-              ${escapeHtml(fullName(record))} — ${branchLabel(record)}
+            <option value="${escapeHtml(record.id)}">
+              ${escapeHtml(fullName(record))} — ${escapeHtml(branchLabel(record))}
             </option>
           `;
         });
@@ -31397,6 +32696,10 @@ setVal("deathAge", ageAtDeath(draft));
     function openProfile(record) { console.log("openProfile called with:", record);
       if (typeof record === "string") {
         record = findRecord(record);
+      } else if (record && typeof record === "object" && (record.id || record.recordId) && typeof findRecord === "function") {
+        // Always refresh from live records store so clicking any tree node or cached card opens the latest synced father/mother/spouse links
+        var liveMatch = findRecord(record.id || record.recordId);
+        if (liveMatch) record = liveMatch;
       }
       var editing = !!record;
 
@@ -31539,9 +32842,83 @@ setVal("deathAge", ageAtDeath(draft));
       populateMemberSelect("motherId", editing ? record.id : "");
       populateMemberSelect("spouseId", editing ? record.id : "");
 
-      setVal("fatherId", editing ? (record.fatherId || "") : "");
-      setVal("motherId", editing ? (record.motherId || "") : "");
-      setVal("spouseId", editing ? (record.spouseId || "") : "");
+      function resolveFormRelVal(rawRef, roleHint) {
+        if (!editing || !rawRef) return "";
+        var clean = extractMemberRefId(rawRef);
+        var recHit = findRecord(rawRef) || (typeof resolveClanMemberReference === "function"
+          ? findRecord(resolveClanMemberReference(rawRef, records, { selfMember: record, roleHint: roleHint }))
+          : null);
+        return (recHit && recHit.id) ? recHit.id : clean;
+      }
+
+      function setMemberRelationSelectSafe(selectId, rawRef, roleHint) {
+        var selectEl = document.getElementById(selectId);
+        if (!selectEl) return;
+        Array.from(selectEl.querySelectorAll('option[data-dynamic-profile-opt="true"]')).forEach(function(opt) {
+          opt.remove();
+        });
+        var resolvedVal = editing ? resolveFormRelVal(rawRef, roleHint) : "";
+        if (!resolvedVal) {
+          selectEl.value = "";
+          return;
+        }
+        var normResolved = (typeof canonicalMemberIdKey === "function") ? canonicalMemberIdKey(resolvedVal) : resolvedVal.toLowerCase();
+        for (var oi = 0; oi < selectEl.options.length; oi++) {
+          var opt = selectEl.options[oi];
+          if (!opt.value) continue;
+          var optNorm = (typeof canonicalMemberIdKey === "function") ? canonicalMemberIdKey(opt.value) : opt.value.toLowerCase();
+          if (opt.value === resolvedVal || optNorm === normResolved) {
+            selectEl.value = opt.value;
+            return;
+          }
+        }
+        // Fallback: preserve unresolved or external relation string in the select instead of letting browser DOM wipe it to ""
+        var dynOpt = document.createElement("option");
+        dynOpt.value = resolvedVal;
+        dynOpt.textContent = String(rawRef || resolvedVal).trim();
+        dynOpt.setAttribute("data-dynamic-profile-opt", "true");
+        selectEl.appendChild(dynOpt);
+        selectEl.value = resolvedVal;
+      }
+
+      var getCanonicalRelRaw = function(recObj, canonicalKey, aliasKeys) {
+        if (!recObj) return "";
+        if (Object.prototype.hasOwnProperty.call(recObj, canonicalKey)) {
+          return String(recObj[canonicalKey] || "").trim();
+        }
+        for (var ai = 0; ai < aliasKeys.length; ai++) {
+          var av = recObj[aliasKeys[ai]];
+          if (av !== undefined && av !== null && String(av).trim() !== "") return String(av).trim();
+        }
+        return "";
+      };
+
+      setMemberRelationSelectSafe("fatherId", editing ? getCanonicalRelRaw(record, "fatherId", ["father", "fatherName", "Father Profile"]) : "", "father");
+      setMemberRelationSelectSafe("motherId", editing ? getCanonicalRelRaw(record, "motherId", ["mother", "motherName", "Mother Profile"]) : "", "mother");
+      setMemberRelationSelectSafe("spouseId", editing ? getCanonicalRelRaw(record, "spouseId", ["spouse", "spouseName", "Spouse Profile"]) : "", "spouse");
+      window._profileOpenDirtyRelFields = new Set();
+      window._profileOpenDirtySiblings = false;
+      window._profileOpenDirtyScalarFields = new Set();
+      ["fatherId", "motherId", "spouseId"].forEach(function(relElId) {
+        var relEl = document.getElementById(relElId);
+        if (relEl && !relEl._dirtyTrackerBound) {
+          relEl._dirtyTrackerBound = true;
+          relEl.addEventListener("change", function() {
+            if (window._profileOpenDirtyRelFields) window._profileOpenDirtyRelFields.add(relElId);
+          });
+        }
+      });
+      textFields.concat(selectFields).forEach(function(fId) {
+        var fEl = document.getElementById(fId);
+        if (fEl && !fEl._dirtyScalarBound) {
+          fEl._dirtyScalarBound = true;
+          var markDirty = function() {
+            if (window._profileOpenDirtyScalarFields) window._profileOpenDirtyScalarFields.add(fId);
+          };
+          fEl.addEventListener("input", markDirty);
+          fEl.addEventListener("change", markDirty);
+        }
+      });
       updateAgeFields();
 
       var currentPhoto = editing ? (record.photo || record.storedPhoto || record.photoUrl || record.photoFile || "") : "";
@@ -31612,7 +32989,208 @@ setVal("deathAge", ageAtDeath(draft));
         pModal.style.setProperty("display", "flex", "important");
         pModal.classList.add("open");
       }
+
+      // Quietly check for the latest Google Sheet / backend updates right when opening an existing profile
+      // so edits done on Google Sheets seconds ago refresh seamlessly into the open form
+      if (editing && typeof loadInbuiltBackendData === "function") {
+        var sheetsPausedNow = typeof window.isSheetsAutoSyncPaused === "function" && window.isSheetsAutoSyncPaused();
+        var nowOpenMs = Date.now();
+        var lastOpenRefresh = Number(window._lastProfileOpenBgSyncAt || 0);
+        if (!sheetsPausedNow && !(window._profileSaveInFlight && window._profileSaveInFlight > 0) && (nowOpenMs - lastOpenRefresh) > 4000) {
+          window._lastProfileOpenBgSyncAt = nowOpenMs;
+          window._lastMembersApiEtag = null;
+          setTimeout(function() {
+            try {
+              var stillOpen = document.getElementById("profileModal");
+              if (stillOpen && stillOpen.classList.contains("open")) {
+                loadInbuiltBackendData({ force: true });
+              }
+            } catch (_bgErr) {}
+          }, 50);
+        }
+      }
     }
+
+    window.refreshOpenProfileModalFromRecords = function(updatedIdsOpt, removedIdsOpt) {
+      try {
+        // Also keep an open Member Detail Drawer synchronized with live Google Sheets / backend / Firestore updates!
+        var detailOverlay = document.getElementById("memberDetailDrawerOverlay");
+        var openDetailId = String(window._openMemberDetailId || (detailOverlay && detailOverlay.dataset && detailOverlay.dataset.memberId) || "").trim();
+        if (detailOverlay && openDetailId) {
+          if (removedIdsOpt instanceof Set && removedIdsOpt.has(openDetailId)) {
+            if (typeof closeMemberDetailDrawer === "function") closeMemberDetailDrawer(true);
+          } else {
+            var freshDetailRec = (typeof findRecord === "function" ? findRecord(openDetailId) : null) ||
+              (Array.isArray(records) ? records.find(function(r) { return r && (r.id === openDetailId || r.recordId === openDetailId); }) : null);
+            if (!freshDetailRec) {
+              if (removedIdsOpt instanceof Set && typeof closeMemberDetailDrawer === "function") closeMemberDetailDrawer(true);
+            } else if (typeof openMemberDetailModal === "function") {
+              var dSibSet = new Set();
+              var dFather = findRecord(freshDetailRec.fatherId);
+              var dMother = findRecord(freshDetailRec.motherId);
+              var dFSource = (dFather && dFather.id) ? dFather.id : freshDetailRec.fatherId;
+              var dMSource = (dMother && dMother.id) ? dMother.id : freshDetailRec.motherId;
+              if (dFSource && typeof childrenOf === "function") childrenOf(dFSource).forEach(function(s) { if (s && s.id !== freshDetailRec.id) dSibSet.add(s.id); });
+              if (dMSource && typeof childrenOf === "function") childrenOf(dMSource).forEach(function(s) { if (s && s.id !== freshDetailRec.id) dSibSet.add(s.id); });
+              if (Array.isArray(freshDetailRec.siblingIds)) freshDetailRec.siblingIds.forEach(function(sId) { var sx = findRecord(sId); if (sx && sx.id !== freshDetailRec.id) dSibSet.add(sx.id); });
+              if (typeof siblingRecords === "function") siblingRecords(freshDetailRec).forEach(function(s) { if (s && s.id !== freshDetailRec.id) dSibSet.add(s.id); });
+              var dChildrenIds = (typeof childrenOf === "function" ? childrenOf(freshDetailRec.id) : []).map(function(x) { return x.id; }).sort();
+              var nextDetailSnapKey = JSON.stringify({
+                id: freshDetailRec.id,
+                fn: freshDetailRec.firstName || "",
+                mn: freshDetailRec.middleName || "",
+                ln: freshDetailRec.lastName || "",
+                f: freshDetailRec.fatherId || "",
+                m: freshDetailRec.motherId || "",
+                s: freshDetailRec.spouseId || "",
+                sib: Array.isArray(freshDetailRec.siblingIds) ? freshDetailRec.siblingIds.slice().sort() : [],
+                calcSib: Array.from(dSibSet).sort(),
+                ch: dChildrenIds,
+                occ: freshDetailRec.occupation || "",
+                loc: freshDetailRec.location || "",
+                dec: Boolean(freshDetailRec.deceased),
+                nar: freshDetailRec.narrative || ""
+              });
+              if (detailOverlay.dataset.memberSnapKey !== nextDetailSnapKey) {
+                openMemberDetailModal(freshDetailRec.id, window._openMemberDetailTab || "overview", { fromLiveRefresh: true });
+              }
+            }
+          }
+        }
+
+        var pModal = document.getElementById("profileModal");
+        if (!pModal || !pModal.classList.contains("open")) return;
+        var openIdEl = document.getElementById("recordId");
+        var openRecId = openIdEl ? String(openIdEl.value || "").trim() : "";
+        if (!openRecId) return;
+        if (removedIdsOpt instanceof Set && removedIdsOpt.has(openRecId)) {
+          if (typeof closeModal === "function") closeModal("profileModal");
+          return;
+        }
+        var freshRec = (typeof findRecord === "function" ? findRecord(openRecId) : null) ||
+          (Array.isArray(records) ? records.find(function(r) { return r && (r.id === openRecId || r.recordId === openRecId); }) : null);
+        if (!freshRec) {
+          if (removedIdsOpt instanceof Set && typeof closeModal === "function") closeModal("profileModal");
+          return;
+        }
+        var submitBtn = document.querySelector('#profileModal button[type="submit"]');
+        var isReadOnly = !submitBtn || submitBtn.style.display === "none" || submitBtn.disabled;
+        if (isReadOnly) {
+          openProfile(freshRec);
+          return;
+        }
+        // In Edit Mode: refresh member dropdown options and update untouched Father/Mother/Spouse/Sibling
+        // controls (plus untouched scalar fields) so Google Sheet edits or clears immediately reflect in the Profile Form!
+        var dirtyRel = window._profileOpenDirtyRelFields instanceof Set ? window._profileOpenDirtyRelFields : new Set();
+        var dirtyScalar = window._profileOpenDirtyScalarFields instanceof Set ? window._profileOpenDirtyScalarFields : new Set();
+
+        var readCanonRel = function(recObj, canonKey, aliasKeys) {
+          if (!recObj) return "";
+          if (Object.prototype.hasOwnProperty.call(recObj, canonKey)) {
+            return String(recObj[canonKey] || "").trim();
+          }
+          for (var ai = 0; ai < aliasKeys.length; ai++) {
+            var v = recObj[aliasKeys[ai]];
+            if (v !== undefined && v !== null && String(v).trim() !== "") return String(v).trim();
+          }
+          return "";
+        };
+
+        var relMap = [
+          { elId: "fatherId", raw: readCanonRel(freshRec, "fatherId", ["father", "fatherName", "Father Profile"]), role: "father" },
+          { elId: "motherId", raw: readCanonRel(freshRec, "motherId", ["mother", "motherName", "Mother Profile"]), role: "mother" },
+          { elId: "spouseId", raw: readCanonRel(freshRec, "spouseId", ["spouse", "spouseName", "Spouse Profile"]), role: "spouse" }
+        ];
+        relMap.forEach(function(item) {
+          var sel = document.getElementById(item.elId);
+          if (!sel) return;
+          var prevVal = sel.value;
+          populateMemberSelect(item.elId, freshRec.id);
+          if (dirtyRel.has(item.elId)) {
+            sel.value = prevVal;
+            return;
+          }
+          var resolved = "";
+          if (item.raw) {
+            var hit = findRecord(item.raw) || (typeof resolveClanMemberReference === "function"
+              ? findRecord(resolveClanMemberReference(item.raw, records, { selfMember: freshRec, roleHint: item.role }))
+              : null);
+            resolved = (hit && hit.id) ? hit.id : (typeof extractMemberRefId === "function" ? extractMemberRefId(item.raw) : String(item.raw).trim());
+          }
+          if (!resolved) {
+            sel.value = "";
+            return;
+          }
+          var normR = (typeof canonicalMemberIdKey === "function") ? canonicalMemberIdKey(resolved) : resolved.toLowerCase();
+          var matched = false;
+          for (var oi = 0; oi < sel.options.length; oi++) {
+            var o = sel.options[oi];
+            if (!o.value) continue;
+            var oNorm = (typeof canonicalMemberIdKey === "function") ? canonicalMemberIdKey(o.value) : o.value.toLowerCase();
+            if (o.value === resolved || oNorm === normR) {
+              sel.value = o.value;
+              matched = true;
+              break;
+            }
+          }
+          if (!matched) {
+            var dynOpt = document.createElement("option");
+            dynOpt.value = resolved;
+            dynOpt.textContent = String(item.raw || resolved).trim();
+            dynOpt.setAttribute("data-dynamic-profile-opt", "true");
+            sel.appendChild(dynOpt);
+            sel.value = resolved;
+          }
+        });
+
+        // Refresh Sibling Relationships picker from live Google Sheet / DB state unless user manually edited siblings in this open modal
+        if (!window._profileOpenDirtySiblings && typeof initProfileSiblingManager === "function") {
+          var prevSearchVal = "";
+          var searchElNow = document.getElementById("siblingSearchInput");
+          if (searchElNow) prevSearchVal = searchElNow.value;
+          var prevOnlySel = false;
+          var onlySelElNow = document.getElementById("siblingShowSelectedOnly");
+          if (onlySelElNow) prevOnlySel = Boolean(onlySelElNow.checked);
+
+          initProfileSiblingManager(freshRec, false);
+
+          if (searchElNow && prevSearchVal) {
+            searchElNow.value = prevSearchVal;
+            if (onlySelElNow) onlySelElNow.checked = prevOnlySel;
+            if (typeof renderProfileSiblingPicker === "function") renderProfileSiblingPicker();
+          }
+        } else {
+          if (typeof renderProfileSiblingPicker === "function") renderProfileSiblingPicker();
+          if (typeof updateLiveProfileRelationshipSummary === "function") updateLiveProfileRelationshipSummary();
+        }
+
+        // Refresh untouched scalar text fields if updated on Google Sheets while modal is open
+        var canSeeContactsNow = (typeof canCurrentUserViewMemberContacts === "function") && canCurrentUserViewMemberContacts();
+        var liveTextFields = [
+          "firstName", "middleName", "lastName", "honorific",
+          "dob", "placeOfBirth", "birthPeriod", "dod", "deathAge",
+          "course", "occupation", "organization",
+          "phone", "whatsapp", "email", "location", "narrative"
+        ];
+        liveTextFields.forEach(function(fid) {
+          if (dirtyScalar.has(fid)) return;
+          if (!canSeeContactsNow && (fid === "phone" || fid === "whatsapp" || fid === "email")) return;
+          var el = document.getElementById(fid);
+          if (!el || document.activeElement === el) return;
+          var nextVal = freshRec[fid] !== undefined && freshRec[fid] !== null ? String(freshRec[fid]) : "";
+          if ((fid === "dob" || fid === "dod") && /^\d{4}-\d{2}-\d{2}T/.test(nextVal.trim())) {
+            var dt = new Date(nextVal.trim());
+            if (!isNaN(dt.getTime())) nextVal = new Date(dt.getTime() + 12 * 3600 * 1000).toISOString().slice(0, 10);
+          }
+          if (el.value !== nextVal) {
+            el.value = nextVal;
+          }
+        });
+        if (typeof updateLiveProfileRelationshipSummary === "function") {
+          updateLiveProfileRelationshipSummary();
+        }
+      } catch (e) {}
+    };
 
     // =========================================================================
     // DEDICATED SIBLING RELATIONSHIPS MULTI-SELECT MANAGER
@@ -31635,10 +33213,15 @@ setVal("deathAge", ageAtDeath(draft));
       window._profileSelectedSiblingIds = new Set();
 
       if (record && editingId) {
-        // Load all explicit sibling links on this record (handling both clean IDs and legacy "Name [ID]" format)
+        // Load all explicit sibling links on this record (handling IDs, clan numbers, names, and "Name [ID]" format)
         var ownSibs = normalizeClientSiblingIds(record.siblingIds, editingId);
         ownSibs.forEach(function(sid) {
-          if (findRecord(sid)) window._profileSelectedSiblingIds.add(sid);
+          var sibRec = findRecord(sid) || (typeof resolveClanMemberReference === "function"
+            ? findRecord(resolveClanMemberReference(sid, records, { selfMember: record, roleHint: "sibling" }))
+            : null);
+          if (sibRec && sibRec.id && extractMemberRefId(sibRec.id) !== editingId) {
+            window._profileSelectedSiblingIds.add(extractMemberRefId(sibRec.id));
+          }
         });
 
         // Also surface any reverse explicit links pointing to this member so bidirectional state is visible
@@ -31647,7 +33230,12 @@ setVal("deathAge", ageAtDeath(draft));
           var candId = extractMemberRefId(candidate.id);
           if (candId === editingId) return;
           var candSibs = normalizeClientSiblingIds(candidate.siblingIds, candId);
-          if (candSibs.indexOf(editingId) !== -1) {
+          var hasReverseMatch = candSibs.some(function(cs) {
+            if (cs === editingId) return true;
+            var csRec = findRecord(cs);
+            return Boolean(csRec && csRec.id && extractMemberRefId(csRec.id) === editingId);
+          });
+          if (hasReverseMatch) {
             window._profileSelectedSiblingIds.add(candId);
           }
         });
@@ -31822,6 +33410,7 @@ setVal("deathAge", ageAtDeath(draft));
       var cleanId = extractMemberRefId(memberId);
       if (!cleanId || (window._profileEditingMemberId && cleanId === window._profileEditingMemberId)) return;
 
+      window._profileOpenDirtySiblings = true;
       if (window._profileSelectedSiblingIds.has(cleanId)) {
         window._profileSelectedSiblingIds.delete(cleanId);
       } else {
@@ -31838,6 +33427,7 @@ setVal("deathAge", ageAtDeath(draft));
         if (typeof showToast === "function") showToast("Select a Father or Mother first to auto-detect shared-parent siblings.", "info");
         return;
       }
+      window._profileOpenDirtySiblings = true;
       var added = 0;
       sharedIds.forEach(function(id) {
         if (!window._profileSelectedSiblingIds.has(id)) {
@@ -31854,6 +33444,7 @@ setVal("deathAge", ageAtDeath(draft));
 
     function clearProfileSiblings() {
       if (window._profileFormReadOnly) return;
+      window._profileOpenDirtySiblings = true;
       window._profileSelectedSiblingIds.clear();
       syncProfileSiblingState();
       renderProfileSiblingPicker();
@@ -32437,12 +34028,10 @@ setVal("deathAge", ageAtDeath(draft));
 
             if (!isStaticHost && typeof getBackendApiUrl === "function") {
               try {
-                var token = localStorage.getItem("siara_session_token") || sessionStorage.getItem("siara_session_token") || "";
-                if (typeof auth !== "undefined" && auth && auth.currentUser) {
-                  try { token = await auth.currentUser.getIdToken(); } catch(e) {}
-                }
-                var delHeaders = { "Accept": "application/json", "Content-Type": "application/json" };
-                if (token) delHeaders["Authorization"] = "Bearer " + token;
+                var delHeaders = (typeof getAuthApiHeaders === "function")
+                  ? await getAuthApiHeaders(true)
+                  : { "Content-Type": "application/json" };
+                delHeaders["Accept"] = "application/json";
                 var cNumParam = (record && record.clanMemberNumber) ? "&clanMemberNumber=" + encodeURIComponent(record.clanMemberNumber) : "";
                 var emailParam = (record && record.email) ? "&email=" + encodeURIComponent(record.email) : "";
                 var fnParam = (record && record.firstName) ? "&firstName=" + encodeURIComponent(record.firstName) : "";
@@ -32491,12 +34080,9 @@ setVal("deathAge", ageAtDeath(draft));
       var isStaticHost = host && host.includes("github.io");
       if (!isStaticHost && typeof getBackendApiUrl === "function") {
         try {
-          var token = localStorage.getItem("siara_session_token") || sessionStorage.getItem("siara_session_token") || "";
-          if (!token && typeof auth !== "undefined" && auth && auth.currentUser) {
-            try { token = await auth.currentUser.getIdToken(); } catch(e) {}
-          }
-          var delHeaders = { "Content-Type": "application/json" };
-          if (token) delHeaders["Authorization"] = "Bearer " + token;
+          var delHeaders = (typeof getAuthApiHeaders === "function")
+            ? await getAuthApiHeaders(true)
+            : { "Content-Type": "application/json" };
 
           if (idsToDelete.length > 0) {
             await fetch(getBackendApiUrl("/api/members/batch-delete"), {
@@ -33044,10 +34630,32 @@ setVal("deathAge", ageAtDeath(draft));
     var _lastBiographyModel = null;
     var _biographyHistoryStack = [];
 
-    function utilCleanRef(val) {
+    function utilCleanRef(val, roleHint, selfMember) {
       if (!val) return "";
-      if (typeof extractMemberRefId === "function") return extractMemberRefId(val);
-      return String(val).trim();
+      var s = String(val).trim();
+      if (!s) return "";
+      var selfCleanId = (selfMember && selfMember.id && typeof extractMemberRefId === "function")
+        ? extractMemberRefId(selfMember.id)
+        : (selfMember && selfMember.id ? String(selfMember.id).trim() : "");
+      if (typeof findRecord === "function" && Array.isArray(records) && records.length > 0) {
+        if (typeof resolveClanMemberReference === "function" && (roleHint || selfMember)) {
+          var roleRes = resolveClanMemberReference(s, records, {
+            selfMember: selfMember || null,
+            roleHint: roleHint || ""
+          });
+          if (roleRes) {
+            var rClean = (typeof extractMemberRefId === "function") ? extractMemberRefId(roleRes) : roleRes;
+            if (!selfCleanId || rClean !== selfCleanId) return rClean;
+          }
+        }
+        var directRec = findRecord(s);
+        if (directRec && directRec.id) {
+          var dClean = (typeof extractMemberRefId === "function") ? extractMemberRefId(directRec.id) : directRec.id;
+          if (!selfCleanId || dClean !== selfCleanId) return dClean;
+        }
+      }
+      if (typeof extractMemberRefId === "function") return extractMemberRefId(s);
+      return s;
     }
 
     function utilIsRecorded(val) {
@@ -33149,12 +34757,12 @@ setVal("deathAge", ageAtDeath(draft));
         found.push(sp);
       }
       if (record.spouseId) {
-        var direct = findRecord(utilCleanRef(record.spouseId));
+        var direct = findRecord(utilCleanRef(record.spouseId, "spouse", record));
         if (direct) addSp(direct);
       }
       (records || []).forEach(function(cand) {
         if (!cand || utilCleanRef(cand.id) === selfId) return;
-        if (cand.spouseId && utilCleanRef(cand.spouseId) === selfId) {
+        if (cand.spouseId && utilCleanRef(cand.spouseId, "spouse", cand) === selfId) {
           addSp(cand);
         }
       });
@@ -33170,8 +34778,8 @@ setVal("deathAge", ageAtDeath(draft));
       var selfId = utilCleanRef(record.id);
       return (records || []).filter(function(cand) {
         if (!cand || utilCleanRef(cand.id) === selfId) return false;
-        return (cand.fatherId && utilCleanRef(cand.fatherId) === selfId) ||
-          (cand.motherId && utilCleanRef(cand.motherId) === selfId);
+        return (cand.fatherId && utilCleanRef(cand.fatherId, "father", cand) === selfId) ||
+          (cand.motherId && utilCleanRef(cand.motherId, "mother", cand) === selfId);
       }).sort(seniorityCompare);
     }
 
@@ -33179,8 +34787,8 @@ setVal("deathAge", ageAtDeath(draft));
       if (!first || !second) return false;
       var idA = utilCleanRef(first.id);
       var idB = utilCleanRef(second.id);
-      if (first.spouseId && utilCleanRef(first.spouseId) === idB) return true;
-      if (second.spouseId && utilCleanRef(second.spouseId) === idA) return true;
+      if (first.spouseId && utilCleanRef(first.spouseId, "spouse", first) === idB) return true;
+      if (second.spouseId && utilCleanRef(second.spouseId, "spouse", second) === idA) return true;
       return false;
     }
 
@@ -33194,15 +34802,17 @@ setVal("deathAge", ageAtDeath(draft));
       while (queue.length) {
         var current = queue.shift();
         var person = findRecord(current.id);
-        if (!person || output[current.id] !== undefined) continue;
+        if (!person) continue;
+        var canonCurId = utilCleanRef(person.id) || current.id;
+        if (output[canonCurId] !== undefined) continue;
 
-        output[current.id] = {
+        output[canonCurId] = {
           distance: current.distance,
           path: current.path
         };
 
-        var fatherId = person.fatherId ? utilCleanRef(person.fatherId) : "";
-        var motherId = person.motherId ? utilCleanRef(person.motherId) : "";
+        var fatherId = person.fatherId ? utilCleanRef(person.fatherId, "father", person) : "";
+        var motherId = person.motherId ? utilCleanRef(person.motherId, "mother", person) : "";
         if (fatherId && !output[fatherId]) {
           queue.push({
             id: fatherId,
@@ -33260,10 +34870,10 @@ setVal("deathAge", ageAtDeath(draft));
     }
 
     function classifySiblingBond(first, second) {
-      var fA = first.fatherId ? utilCleanRef(first.fatherId) : "";
-      var mA = first.motherId ? utilCleanRef(first.motherId) : "";
-      var fB = second.fatherId ? utilCleanRef(second.fatherId) : "";
-      var mB = second.motherId ? utilCleanRef(second.motherId) : "";
+      var fA = first.fatherId ? utilCleanRef(first.fatherId, "father", first) : "";
+      var mA = first.motherId ? utilCleanRef(first.motherId, "mother", first) : "";
+      var fB = second.fatherId ? utilCleanRef(second.fatherId, "father", second) : "";
+      var mB = second.motherId ? utilCleanRef(second.motherId, "mother", second) : "";
       var sameFather = !!(fA && fB && fA === fB);
       var sameMother = !!(mA && mB && mA === mB);
       var sharedParents = [];
@@ -33310,11 +34920,11 @@ setVal("deathAge", ageAtDeath(draft));
 
         var neighbors = [];
         if (rec.fatherId) {
-          var fid = utilCleanRef(rec.fatherId);
+          var fid = utilCleanRef(rec.fatherId, "father", rec);
           if (findRecord(fid)) neighbors.push({ id: fid, edgeLabel: "Father" });
         }
         if (rec.motherId) {
-          var mid = utilCleanRef(rec.motherId);
+          var mid = utilCleanRef(rec.motherId, "mother", rec);
           if (findRecord(mid)) neighbors.push({ id: mid, edgeLabel: "Mother" });
         }
         utilGetSpouses(rec).forEach(function(sp) {
@@ -33349,9 +34959,9 @@ setVal("deathAge", ageAtDeath(draft));
         var label = "Member";
         if (i > 0) {
           var prev = findRecord(pathIds[i - 1]);
-          if (prev && prev.fatherId && utilCleanRef(prev.fatherId) === utilCleanRef(rec.id)) {
+          if (prev && prev.fatherId && utilCleanRef(prev.fatherId, "father", prev) === utilCleanRef(rec.id)) {
             label = "Father";
-          } else if (prev && prev.motherId && utilCleanRef(prev.motherId) === utilCleanRef(rec.id)) {
+          } else if (prev && prev.motherId && utilCleanRef(prev.motherId, "mother", prev) === utilCleanRef(rec.id)) {
             label = "Mother";
           } else {
             label = genderedTerm(rec, "Father", "Mother", "Parent");
@@ -34170,8 +35780,8 @@ setVal("deathAge", ageAtDeath(draft));
         if (!cid || visited[cid]) break;
         visited[cid] = true;
         chain.push(current);
-        var father = current.fatherId ? findRecord(utilCleanRef(current.fatherId)) : null;
-        var mother = current.motherId ? findRecord(utilCleanRef(current.motherId)) : null;
+        var father = current.fatherId ? findRecord(utilCleanRef(current.fatherId, "father", current)) : null;
+        var mother = current.motherId ? findRecord(utilCleanRef(current.motherId, "mother", current)) : null;
         if (father && !visited[utilCleanRef(father.id)]) {
           current = father;
         } else if (mother && !visited[utilCleanRef(mother.id)]) {
@@ -36925,6 +38535,25 @@ setVal("deathAge", ageAtDeath(draft));
     function resolveMemberReference(value, members, context) {
       var raw = csvText(value).trim();
       if (!raw) return "";
+      if (typeof resolveClanMemberReference === "function") {
+        var lbl = String((context && context.label) || "").toLowerCase();
+        var roleHint = lbl.indexOf("father") > -1 ? "father"
+          : (lbl.indexOf("mother") > -1 ? "mother"
+          : (lbl.indexOf("spouse") > -1 ? "spouse"
+          : (lbl.indexOf("sibling") > -1 ? "sibling" : "")));
+        var resolved = resolveClanMemberReference(raw, members, {
+          selfMember: context && context.selfMember,
+          roleHint: roleHint,
+          returnMeta: true
+        });
+        if (resolved && resolved.id) return resolved.id;
+        if (resolved && resolved.status === "ambiguous") {
+          addCsvWarning("Row " + context.rowNumber + ': ' + context.label + ' "' + raw + '" matched more than one member. Use "Full Name [Member ID]" or Clan Member Number to identify the correct person.');
+          return "";
+        }
+        addCsvWarning("Row " + context.rowNumber + ': ' + context.label + ' "' + raw + '" could not be matched. The member was imported, but the link was left blank.');
+        return "";
+      }
       var exact = members.find(function(member) { return member.id === raw; });
       if (exact) return exact.id;
       var bracketMatch = raw.match(/\[\s*([^\]]+)\s*\]\s*$/), nameValue = raw;
@@ -36950,11 +38579,44 @@ setVal("deathAge", ageAtDeath(draft));
     function resolveSiblingReferences(value, members, context) {
       var values = csvText(value).split(/[;,\r\n]+/).map(function(item) { return item.trim(); }).filter(Boolean), ids = [];
       values.forEach(function(item) {
-        var id = resolveMemberReference(item, members, {rowNumber:context.rowNumber, label:"Sibling Profiles"});
+        var id = resolveMemberReference(item, members, {rowNumber:context.rowNumber, label:"Sibling Profiles", selfMember: context && context.selfMember});
         if (id && ids.indexOf(id) === -1) ids.push(id);
       });
       return ids;
     }
+
+    function fnv1a32HexClient(str, seed) {
+      var h = seed >>> 0;
+      for (var i = 0; i < str.length; i++) {
+        h ^= str.charCodeAt(i);
+        h = Math.imul(h, 0x01000193) >>> 0;
+      }
+      return ("00000000" + (h >>> 0).toString(16)).slice(-8);
+    }
+
+    function computeDeterministicSheetRowId(fields) {
+      fields = fields || {};
+      var cleanClan = csvText(fields.clanMemberNumber || "").trim();
+      if (cleanClan) {
+        var safeClan = cleanClan.replace(/[^a-zA-Z0-9_\-]+/g, "-").replace(/^-+|-+$/g, "");
+        if (safeClan) return "rec-clan-" + safeClan;
+      }
+      var fRaw = fields.fatherRaw !== undefined ? fields.fatherRaw : (fields.fatherId || fields.father || fields.fatherName || fields["Father Profile"] || "");
+      var mRaw = fields.motherRaw !== undefined ? fields.motherRaw : (fields.motherId || fields.mother || fields.motherName || fields["Mother Profile"] || "");
+      var sRaw = fields.spouseRaw !== undefined ? fields.spouseRaw : (fields.spouseId || fields.spouse || fields.spouseName || fields["Spouse Profile"] || "");
+      var sig = [
+        csvText(fields.firstName || "").trim().replace(/\s+/g, " ").toLowerCase(),
+        csvText(fields.middleName || "").trim().replace(/\s+/g, " ").toLowerCase(),
+        csvText(fields.lastName || "").trim().replace(/\s+/g, " ").toLowerCase(),
+        csvText(fRaw).trim().replace(/\s+/g, " ").toLowerCase(),
+        csvText(mRaw).trim().replace(/\s+/g, " ").toLowerCase(),
+        csvText(sRaw).trim().replace(/\s+/g, " ").toLowerCase(),
+        csvText(fields.dob || "").trim().toLowerCase(),
+        csvText(fields.email || "").trim().toLowerCase()
+      ].join("|");
+      return "rec-sh-" + fnv1a32HexClient(sig, 0x811c9dc5) + fnv1a32HexClient(sig, 0x9e3779b9);
+    }
+    window.computeDeterministicSheetRowId = computeDeterministicSheetRowId;
 
     function normalizeImportedMember(row, members) {
       var member = {};
@@ -37015,20 +38677,38 @@ setVal("deathAge", ageAtDeath(draft));
         }
       }
 
-      // Canonicalize spaced Google Sheet IDs (e.g. "CLAN 000147" -> "CLAN-000147", "CLAN 000363" -> existing member ID)
+      var rawDetId = !mId ? computeDeterministicSheetRowId({
+        clanMemberNumber: member.clanMemberNumber,
+        firstName: member.firstName,
+        middleName: member.middleName,
+        lastName: member.lastName,
+        fatherRaw: row.fatherId,
+        motherRaw: row.motherId,
+        spouseRaw: row.spouseId,
+        dob: member.dob,
+        email: member.email
+      }) : "";
+
+      // Canonicalize spaced Google Sheet IDs (e.g. "CLAN 000147" -> "CLAN-000147") & reuse existing IDs for blank-ID rows
       // and preserve existing photo fallback if sheet photo cell is empty
       if (Array.isArray(members) && members.length > 0) {
-        var normIncomingId = typeof canonicalMemberIdKey === "function" ? canonicalMemberIdKey(mId) : mId.replace(/\s+/g, "-").toLowerCase();
+        var normIncomingId = typeof canonicalMemberIdKey === "function" ? canonicalMemberIdKey(mId || rawDetId) : String(mId || rawDetId).replace(/\s+/g, "-").toLowerCase();
         var isSpacedAutoId = /^CLAN\s+\d+$/i.test(mId);
         var fnL = normalizedName(member.firstName);
         var mnL = normalizedName(member.middleName);
         var lnL = normalizedName(member.lastName);
+        var incClanNorm = csvText(member.clanMemberNumber || "").trim().replace(/\s+/g, "-").toUpperCase();
+        var incEmailLow = csvText(member.email || "").trim().toLowerCase();
         var existingMatch = members.find(function(ex) {
           if (!ex) return false;
           var exId = csvText(ex.id || ex.recordId || "").trim();
           var exNorm = typeof canonicalMemberIdKey === "function" ? canonicalMemberIdKey(exId) : exId.replace(/\s+/g, "-").toLowerCase();
           if (normIncomingId && exNorm && normIncomingId === exNorm) return true;
-          if (isSpacedAutoId && fnL) {
+          var exClanNorm = csvText(ex.clanMemberNumber || "").trim().replace(/\s+/g, "-").toUpperCase();
+          if (incClanNorm && exClanNorm && incClanNorm === exClanNorm) return true;
+          var exEmailLow = csvText(ex.email || "").trim().toLowerCase();
+          if (incEmailLow && exEmailLow && incEmailLow === exEmailLow) return true;
+          if ((!mId || isSpacedAutoId) && fnL) {
             var exFn = normalizedName(ex.firstName);
             var exMn = normalizedName(ex.middleName);
             var exLn = normalizedName(ex.lastName);
@@ -37050,9 +38730,13 @@ setVal("deathAge", ageAtDeath(draft));
           }
         } else if (mId && /\s/.test(mId)) {
           mId = mId.replace(/\s+/g, "-");
+        } else if (!mId && rawDetId) {
+          mId = rawDetId;
         }
       } else if (mId && /\s/.test(mId)) {
         mId = mId.replace(/\s+/g, "-");
+      } else if (!mId && rawDetId) {
+        mId = rawDetId;
       }
 
       if (mId) {
@@ -37113,7 +38797,7 @@ setVal("deathAge", ageAtDeath(draft));
     function reconcileImportedRelationships() {
       var members = records;
       csvPendingRelationships.forEach(function(item) {
-        var record = item.record, context = {rowNumber:item.rowNumber, label:"Father Profile"};
+        var record = item.record, context = {rowNumber:item.rowNumber, label:"Father Profile", selfMember: record};
         if (item.values.fatherId !== undefined && csvText(item.values.fatherId).trim()) {
           var father = resolveMemberReference(item.values.fatherId, members, context);
           if (father === record.id || (father && createsParentCycle(record.id, father))) { addCsvWarning("Row " + item.rowNumber + ": A member cannot be their own father or descendant. The invalid relationship was ignored."); father = ""; }
@@ -37143,7 +38827,7 @@ setVal("deathAge", ageAtDeath(draft));
           }
         }
         if (item.values.siblingIds !== undefined && csvText(item.values.siblingIds).trim()) {
-          var siblings = resolveSiblingReferences(item.values.siblingIds, members, {rowNumber:item.rowNumber});
+          var siblings = resolveSiblingReferences(item.values.siblingIds, members, {rowNumber:item.rowNumber, selfMember: record});
           record.siblingIds = siblings.filter(function(id) { return id !== record.id; });
           record.siblingIds.forEach(function(siblingId) {
             var sibling = findRecord(siblingId);
@@ -42267,8 +43951,12 @@ document.getElementById("printModal").classList.add("open");
               if (typeof window.isExplicitViewerUser === "function" && window.isExplicitViewerUser() && typeof window.redactMemberContactsForViewer === "function") {
                 incomingBc = incomingBc.map(function(m) { return window.redactMemberContactsForViewer(m); });
               }
+              if (typeof window.resolveAllClientRecordRelationships === "function") {
+                window.resolveAllClientRecordRelationships(incomingBc, { symmetrize: true });
+              }
               records = incomingBc;
               window.records = records;
+              if (typeof rebuildRecordIndexes === "function") rebuildRecordIndexes();
               localStorage.setItem(STORAGE_KEY, JSON.stringify(records));
               if (typeof refreshActiveClanViews === "function") {
                 refreshActiveClanViews(false);
@@ -42616,8 +44304,12 @@ document.getElementById("printModal").classList.add("open");
               if (typeof window.isExplicitViewerUser === "function" && window.isExplicitViewerUser() && typeof window.redactMemberContactsForViewer === "function") {
                 nextMut = nextMut.map(function(m) { return window.redactMemberContactsForViewer(m); });
               }
+              if (typeof window.resolveAllClientRecordRelationships === "function") {
+                window.resolveAllClientRecordRelationships(nextMut, { symmetrize: true });
+              }
               records = nextMut;
               window.records = records;
+              if (typeof rebuildRecordIndexes === "function") rebuildRecordIndexes();
               localStorage.setItem(STORAGE_KEY, JSON.stringify(records));
               if (event.data.timestamp) localStorage.setItem(LOCAL_DATA_UPDATED_AT_KEY, event.data.timestamp);
               refreshActiveClanViews(false);
@@ -42810,12 +44502,19 @@ document.getElementById("printModal").classList.add("open");
                 : (records.length !== mergedIncoming.length);
 
               if (hasRealChange) {
+                if (typeof window.resolveAllClientRecordRelationships === "function") {
+                  window.resolveAllClientRecordRelationships(mergedIncoming, { symmetrize: true });
+                }
                 records = mergedIncoming;
+                window.records = records;
                 localStorage.setItem(STORAGE_KEY, JSON.stringify(records));
                 localStorage.setItem(LOCAL_DATA_UPDATED_AT_KEY, payload.timestamp || new Date().toISOString());
                 if (typeof rebuildRecordIndexes === "function") rebuildRecordIndexes();
                 if (typeof updateMetrics === "function") updateMetrics();
                 refreshActiveClanViews(false, false);
+                if (typeof window.refreshOpenProfileModalFromRecords === "function") {
+                  window.refreshOpenProfileModalFromRecords();
+                }
 
                 if (typeof logSyncEvent === "function") {
                   logSyncEvent("⚡ Real-time database update: " + incomingRecords.length + " clan records synchronized across all devices.");
@@ -44531,20 +46230,18 @@ document.getElementById("printModal").classList.add("open");
     var host = window.location.hostname;
     var isStaticHost = host && host.includes("github.io");
 
+    var backendDenied = false;
     if (!isStaticHost) {
       try {
-        var token = localStorage.getItem("siara_session_token") || sessionStorage.getItem("siara_session_token") || "";
-        var headers = {};
-        if (token) headers["Authorization"] = "Bearer " + token;
-
-        var res = await fetch(getBackendApiUrl("/api/recycle-bin"), { headers: headers });
-        if (res.status === 401 || res.status === 403) {
-          if (listEl) {
-            listEl.innerHTML = '<div style="padding:20px; background:#fef2f2; border:1px solid #fecaca; border-radius:8px; color:#991b1b; font-size:0.82rem;">⚠️ Administrator privileges are required to view and manage the Recycle Bin. Please sign in as an Administrator.</div>';
-          }
-          return;
+        var headers = (typeof getAuthApiHeaders === "function") ? await getAuthApiHeaders(false) : {};
+        var res = await fetch(getBackendApiUrl("/api/recycle-bin"), { headers: headers, cache: "no-store" });
+        if (res.status === 401 && typeof getAuthApiHeaders === "function") {
+          var refreshedHeaders = await getAuthApiHeaders(false, true);
+          res = await fetch(getBackendApiUrl("/api/recycle-bin"), { headers: refreshedHeaders, cache: "no-store" });
         }
-        if (res.ok) {
+        if (res.status === 401 || res.status === 403) {
+          backendDenied = true;
+        } else if (res.ok) {
           var data = await res.json();
           items = (data && Array.isArray(data.members)) ? data.members : [];
           fetchedFromBackend = true;
@@ -44554,12 +46251,26 @@ document.getElementById("printModal").classList.add("open");
       }
     }
 
+    var fetchedFromFirestore = false;
     if (!fetchedFromBackend && typeof window.cloudFirestoreFetchRecycleBin === "function") {
       try {
-        items = await window.cloudFirestoreFetchRecycleBin();
+        var canWriteFs = (typeof window.ensureFirestoreWritePermissionChecked === "function")
+          ? await window.ensureFirestoreWritePermissionChecked()
+          : Boolean(typeof canCurrentUserAddMembers === "function" && canCurrentUserAddMembers());
+        if (canWriteFs) {
+          items = await window.cloudFirestoreFetchRecycleBin();
+          fetchedFromFirestore = true;
+        }
       } catch (cfErr) {
         console.warn("[openRecycleBinModal] Firestore SDK notice:", cfErr);
       }
+    }
+
+    if (backendDenied && !fetchedFromFirestore) {
+      if (listEl) {
+        listEl.innerHTML = '<div style="padding:20px; background:#fef2f2; border:1px solid #fecaca; border-radius:8px; color:#991b1b; font-size:0.82rem;">⚠️ Administrator or Editor privileges are required to view and manage the Recycle Bin. Please sign in as an Administrator or Editor.</div>';
+      }
+      return;
     }
 
     if (typeof currentUser !== "undefined" && currentUser && String(currentUser.role || "").toLowerCase().trim() === "editor" && String(currentUser.email || "").toLowerCase().trim() !== "deodatusmaliti2@gmail.com") {
@@ -44676,10 +46387,11 @@ document.getElementById("printModal").classList.add("open");
           try { restored = await window.cloudFirestoreRestoreMember(id); } catch(e) {}
         }
         try {
-          var token = localStorage.getItem("siara_session_token") || sessionStorage.getItem("siara_session_token") || "";
-          var headers = { "Content-Type": "application/json" };
-          if (token) headers["Authorization"] = "Bearer " + token;
+          var headers = (typeof getAuthApiHeaders === "function") ? await getAuthApiHeaders(true) : { "Content-Type": "application/json" };
           var res = await fetch(getBackendApiUrl("/api/recycle-bin/" + encodeURIComponent(id) + "/restore"), { method: "POST", headers: headers });
+          if (res.status === 401 && typeof getAuthApiHeaders === "function") {
+            res = await fetch(getBackendApiUrl("/api/recycle-bin/" + encodeURIComponent(id) + "/restore"), { method: "POST", headers: await getAuthApiHeaders(true, true) });
+          }
           if (res.ok) restored = true;
         } catch(e) {}
         if (restored) restoredCount++;
@@ -44734,10 +46446,11 @@ document.getElementById("printModal").classList.add("open");
           try { purged = await window.cloudFirestorePermanentDeleteMember(id); } catch(e) {}
         }
         try {
-          var token = localStorage.getItem("siara_session_token") || sessionStorage.getItem("siara_session_token") || "";
-          var headers = {};
-          if (token) headers["Authorization"] = "Bearer " + token;
+          var headers = (typeof getAuthApiHeaders === "function") ? await getAuthApiHeaders(false) : {};
           var res = await fetch(getBackendApiUrl("/api/recycle-bin/" + encodeURIComponent(id) + "/permanent"), { method: "DELETE", headers: headers });
+          if (res.status === 401 && typeof getAuthApiHeaders === "function") {
+            res = await fetch(getBackendApiUrl("/api/recycle-bin/" + encodeURIComponent(id) + "/permanent"), { method: "DELETE", headers: await getAuthApiHeaders(false, true) });
+          }
           if (res.ok) purged = true;
         } catch(e) {}
         if (purged) purgedCount++;
@@ -44781,14 +46494,17 @@ document.getElementById("printModal").classList.add("open");
 
       if (!isStaticHost) {
         try {
-          var token = localStorage.getItem("siara_session_token") || sessionStorage.getItem("siara_session_token") || "";
-          var headers = { "Content-Type": "application/json" };
-          if (token) headers["Authorization"] = "Bearer " + token;
-
+          var headers = (typeof getAuthApiHeaders === "function") ? await getAuthApiHeaders(true) : { "Content-Type": "application/json" };
           var res = await fetch(getBackendApiUrl("/api/recycle-bin/" + encodeURIComponent(id) + "/restore"), {
             method: "POST",
             headers: headers
           });
+          if (res.status === 401 && typeof getAuthApiHeaders === "function") {
+            res = await fetch(getBackendApiUrl("/api/recycle-bin/" + encodeURIComponent(id) + "/restore"), {
+              method: "POST",
+              headers: await getAuthApiHeaders(true, true)
+            });
+          }
           if (res.ok) restored = true;
         } catch(bErr) {
           console.warn("[restoreMemberFromRecycleBin] Backend notice:", bErr);
@@ -44843,14 +46559,17 @@ document.getElementById("printModal").classList.add("open");
 
       if (!isStaticHost) {
         try {
-          var token = localStorage.getItem("siara_session_token") || sessionStorage.getItem("siara_session_token") || "";
-          var headers = {};
-          if (token) headers["Authorization"] = "Bearer " + token;
-
+          var headers = (typeof getAuthApiHeaders === "function") ? await getAuthApiHeaders(false) : {};
           var res = await fetch(getBackendApiUrl("/api/recycle-bin/" + encodeURIComponent(id) + "/permanent"), {
             method: "DELETE",
             headers: headers
           });
+          if (res.status === 401 && typeof getAuthApiHeaders === "function") {
+            res = await fetch(getBackendApiUrl("/api/recycle-bin/" + encodeURIComponent(id) + "/permanent"), {
+              method: "DELETE",
+              headers: await getAuthApiHeaders(false, true)
+            });
+          }
           if (res.ok) purged = true;
         } catch(bErr) {
           console.warn("[permanentDeleteFromRecycleBin] Backend notice:", bErr);

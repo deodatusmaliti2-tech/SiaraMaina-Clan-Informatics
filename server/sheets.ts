@@ -1,6 +1,6 @@
 import fetch from "node-fetch";
 import crypto from "crypto";
-import { dbEngine, isMemberIdDeleted, markDeletionConfirmedOnSheet, ClanMemberRecord } from "./db";
+import { dbEngine, isMemberIdDeleted, markDeletionConfirmedOnSheet, resolveRelationReferencesInPool, ClanMemberRecord } from "./db";
 import { syncManager } from "./sync";
 import {
   getConfiguredSheetsWebAppUrl,
@@ -29,10 +29,49 @@ let lastSheetSyncSignature = "";
 let lastSuccessfulSheetPollAt = 0;
 let consecutiveSheetPollFailures = 0;
 const recentlyWrittenBackKeyMap = new Map<string, number>();
+const recentlyWrittenBackIdMap = new Map<string, number>();
 let initialSheetSyncPromise: Promise<any> | null = null;
 let initialSheetSyncCompleted = false;
 let inFlightSheetSyncPromise: Promise<any> | null = null;
 let lastRemoteClientActivityAt = 0;
+
+function fnv1a32Hex(str: string, seed: number): string {
+  let h = seed >>> 0;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return ("00000000" + (h >>> 0).toString(16)).slice(-8);
+}
+
+export function computeDeterministicSheetRowId(fields: {
+  clanMemberNumber?: string;
+  firstName?: string;
+  middleName?: string;
+  lastName?: string;
+  fatherRaw?: string;
+  motherRaw?: string;
+  spouseRaw?: string;
+  dob?: string;
+  email?: string;
+}): string {
+  const cleanClan = String(fields.clanMemberNumber || "").trim();
+  if (cleanClan) {
+    const safeClanSlug = cleanClan.replace(/[^a-zA-Z0-9_\-]+/g, "-").replace(/^-+|-+$/g, "");
+    if (safeClanSlug) return `rec-clan-${safeClanSlug}`;
+  }
+  const sig = [
+    String(fields.firstName || "").trim().replace(/\s+/g, " ").toLowerCase(),
+    String(fields.middleName || "").trim().replace(/\s+/g, " ").toLowerCase(),
+    String(fields.lastName || "").trim().replace(/\s+/g, " ").toLowerCase(),
+    String(fields.fatherRaw || "").trim().replace(/\s+/g, " ").toLowerCase(),
+    String(fields.motherRaw || "").trim().replace(/\s+/g, " ").toLowerCase(),
+    String(fields.spouseRaw || "").trim().replace(/\s+/g, " ").toLowerCase(),
+    String(fields.dob || "").trim().toLowerCase(),
+    String(fields.email || "").trim().toLowerCase(),
+  ].join("|");
+  return `rec-sh-${fnv1a32Hex(sig, 0x811c9dc5)}${fnv1a32Hex(sig, 0x9e3779b9)}`;
+}
 
 export function markRemoteClientActivity() {
   lastRemoteClientActivityAt = Date.now();
@@ -159,8 +198,9 @@ export function mapRowToClanMember(
     byClan: Map<string, ClanMemberRecord>;
     byEmail: Map<string, ClanMemberRecord>;
     byFullName: Map<string, ClanMemberRecord>;
-    bySingleName: Map<string, ClanMemberRecord>;
-  }
+    bySingleName: Map<string, ClanMemberRecord[]>;
+  },
+  usedBatchIds?: Set<string>
 ): Record<string, any> | null {
   if (!raw || typeof raw !== "object") return null;
 
@@ -203,9 +243,28 @@ export function mapRowToClanMember(
   const rawDeceased = extractRawField(raw, ["Life Status", "deceased", "status", "Status"]);
   const isDeceased = String(rawDeceased).trim().toLowerCase() === "deceased" || rawDeceased === "true" || rawDeceased === "1";
 
-  let rawSiblingIds: any = raw["Sibling Profiles"] || raw.siblingIds || raw.siblings || raw["Siblings"] || [];
+  let rawSiblingIds: any =
+    raw["Sibling Profiles"] ||
+    raw.siblingIds ||
+    raw.siblings ||
+    raw["Siblings"] ||
+    raw["Sibling Names"] ||
+    raw.siblingNames ||
+    [];
   if (typeof rawSiblingIds === "string") {
-    rawSiblingIds = rawSiblingIds.split(/[;,]/).map((s: string) => s.trim()).filter(Boolean);
+    const trimmedSib = rawSiblingIds.trim();
+    if (trimmedSib.startsWith("[")) {
+      try {
+        const parsedSib = JSON.parse(trimmedSib);
+        rawSiblingIds = Array.isArray(parsedSib)
+          ? parsedSib
+          : trimmedSib.split(/[;,\r\n]+/).map((s: string) => s.trim()).filter(Boolean);
+      } catch {
+        rawSiblingIds = trimmedSib.split(/[;,\r\n]+/).map((s: string) => s.trim()).filter(Boolean);
+      }
+    } else {
+      rawSiblingIds = trimmedSib.split(/[;,\r\n]+/).map((s: string) => s.trim()).filter(Boolean);
+    }
   } else if (!Array.isArray(rawSiblingIds)) {
     rawSiblingIds = [];
   }
@@ -220,39 +279,6 @@ export function mapRowToClanMember(
         .filter(Boolean)
     )
   );
-
-  // Determine whether this row lacks a permanent Member ID on the Google Sheet
-  const rawHadBlankId = isEphemeralSheetId(rawId);
-  let resolvedId = !rawHadBlankId ? rawId : "";
-
-  if (!resolvedId && existingMembersLookup) {
-    const normRawId = normalizeCanonicalIdKey(rawId);
-    const cleanClan = clanMemberNumber.toUpperCase();
-    const cleanEmail = email.toLowerCase();
-    const fnL = cleanFirstName.toLowerCase();
-    const mnL = cleanMiddleName.toLowerCase();
-    const lnL = cleanLastName.toLowerCase();
-
-    const matched =
-      (normRawId && existingMembersLookup.byNormId && existingMembersLookup.byNormId.get(normRawId)) ||
-      (cleanClan && existingMembersLookup.byClan.get(cleanClan)) ||
-      (cleanEmail && existingMembersLookup.byEmail.get(cleanEmail)) ||
-      (fnL && mnL && lnL && existingMembersLookup.byFullName.get(`${fnL}_${mnL}_${lnL}`)) ||
-      (fnL && lnL && existingMembersLookup.byFullName.get(`${fnL}_${lnL}`)) ||
-      (fnL && !mnL && !lnL && existingMembersLookup.bySingleName.get(fnL)) ||
-      null;
-
-    if (matched && matched.id) {
-      resolvedId = matched.id;
-    }
-  }
-
-  if (!resolvedId) {
-    const safeClanSlug = clanMemberNumber.replace(/[^a-zA-Z0-9_\-]+/g, "-").replace(/^-+|-+$/g, "");
-    resolvedId = safeClanSlug
-      ? `rec-clan-${safeClanSlug}`
-      : generateMemberId("rec");
-  }
 
   function extractRelationId(val: any): string {
     if (!val) return "";
@@ -279,6 +305,82 @@ export function mapRowToClanMember(
     return s;
   }
 
+  const rawFatherRef = extractRelationId(extractRawField(raw, ["Father Profile", "fatherId", "father", "Father", "Father Name", "fatherName"]));
+  const rawMotherRef = extractRelationId(extractRawField(raw, ["Mother Profile", "motherId", "mother", "Mother", "Mother Name", "motherName"]));
+  const rawSpouseRef = extractRelationId(extractRawField(raw, ["Spouse Profile", "spouseId", "spouse", "Spouse", "Spouse Name", "spouseName"]));
+  const cleanedDob = cleanSheetDate(extractRawField(raw, ["Date of Birth", "dob", "birthDate", "born", "Birth Date"]));
+
+  // Determine whether this row lacks a permanent Member ID on the Google Sheet
+  const rawHadBlankId = isEphemeralSheetId(rawId);
+  let resolvedId = !rawHadBlankId ? rawId : "";
+
+  const deterministicFallbackId = computeDeterministicSheetRowId({
+    clanMemberNumber,
+    firstName: cleanFirstName,
+    middleName: cleanMiddleName,
+    lastName: cleanLastName,
+    fatherRaw: rawFatherRef,
+    motherRaw: rawMotherRef,
+    spouseRaw: rawSpouseRef,
+    dob: cleanedDob,
+    email,
+  });
+
+  if (!resolvedId && existingMembersLookup) {
+    const normRawId = normalizeCanonicalIdKey(rawId);
+    const normDetId = normalizeCanonicalIdKey(deterministicFallbackId);
+    const cleanClan = clanMemberNumber.toUpperCase();
+    const cleanEmail = email.toLowerCase();
+    const fnL = cleanFirstName.toLowerCase();
+    const mnL = cleanMiddleName.toLowerCase();
+    const lnL = cleanLastName.toLowerCase();
+
+    let singleMatch: ClanMemberRecord | null = null;
+    if (fnL && !mnL && !lnL && existingMembersLookup.bySingleName) {
+      const singleCandidates = existingMembersLookup.bySingleName.get(fnL) || [];
+      if (singleCandidates.length === 1) {
+        singleMatch = singleCandidates[0];
+      } else if (singleCandidates.length > 1) {
+        const refLow = (rawFatherRef || rawMotherRef || rawSpouseRef).toLowerCase();
+        singleMatch =
+          singleCandidates.find((c) => {
+            const cRel = `${c.fatherId || ""}|${c.motherId || ""}|${c.spouseId || ""}`.toLowerCase();
+            return (normDetId && normalizeCanonicalIdKey(c.id || "") === normDetId) || (refLow && cRel.includes(refLow));
+          }) || null;
+      }
+    }
+
+    const matched =
+      (normRawId && existingMembersLookup.byNormId && existingMembersLookup.byNormId.get(normRawId)) ||
+      (normDetId && existingMembersLookup.byNormId && existingMembersLookup.byNormId.get(normDetId)) ||
+      (cleanClan && existingMembersLookup.byClan.get(cleanClan)) ||
+      (cleanEmail && existingMembersLookup.byEmail.get(cleanEmail)) ||
+      (fnL && mnL && lnL && existingMembersLookup.byFullName.get(`${fnL}_${mnL}_${lnL}`)) ||
+      (fnL && lnL && existingMembersLookup.byFullName.get(`${fnL}_${lnL}`)) ||
+      (fnL && mnL && !lnL && existingMembersLookup.byFullName.get(`${fnL}_${mnL}_`)) ||
+      (!fnL && mnL && lnL && existingMembersLookup.byFullName.get(`_${mnL}_${lnL}`)) ||
+      singleMatch ||
+      null;
+
+    if (matched && matched.id) {
+      resolvedId = matched.id;
+    }
+  }
+
+  if (!resolvedId) {
+    resolvedId = deterministicFallbackId;
+    if (usedBatchIds) {
+      const baseDet = resolvedId;
+      let suffix = 2;
+      while (usedBatchIds.has(normalizeCanonicalIdKey(resolvedId))) {
+        resolvedId = `${baseDet}-${suffix++}`;
+      }
+    }
+  }
+  if (usedBatchIds && resolvedId) {
+    usedBatchIds.add(normalizeCanonicalIdKey(resolvedId));
+  }
+
   return {
     id: resolvedId,
     recordId: resolvedId,
@@ -292,16 +394,16 @@ export function mapRowToClanMember(
     sex: extractRawField(raw, ["Sex", "sex", "gender", "Gender"]) || "Not Recorded",
     branchType: extractRawField(raw, ["Family Clan", "branchType", "clan", "branch", "Branch", "Clan"]) || "heritage",
     honorific: extractRawField(raw, ["Title / Honorific", "honorific", "title", "Title"]),
-    dob: cleanSheetDate(extractRawField(raw, ["Date of Birth", "dob", "birthDate", "born", "Birth Date"])),
+    dob: cleanedDob,
     birthPeriod: extractRawField(raw, ["Historical Age", "birthPeriod", "period", "Age Category"]),
     placeOfBirth: extractRawField(raw, ["Place of Birth", "placeOfBirth", "birthPlace"]),
     deceased: isDeceased,
     dod: cleanSheetDate(extractRawField(raw, ["Date of Death", "dod", "deathDate"])),
     deathAge: extractRawField(raw, ["Age at Death", "deathAge", "ageAtDeath"]),
     causeOfDeath: extractRawField(raw, ["Cause of Death", "causeOfDeath"]),
-    fatherId: extractRelationId(extractRawField(raw, ["Father Profile", "fatherId", "father", "Father"])),
-    motherId: extractRelationId(extractRawField(raw, ["Mother Profile", "motherId", "mother", "Mother"])),
-    spouseId: extractRelationId(extractRawField(raw, ["Spouse Profile", "spouseId", "spouse", "Spouse"])),
+    fatherId: rawFatherRef,
+    motherId: rawMotherRef,
+    spouseId: rawSpouseRef,
     siblingIds: siblingIds,
     maritalStatus: extractRawField(raw, ["Marital Status", "maritalStatus"]),
     education: extractRawField(raw, ["Education Level", "education"]),
@@ -416,7 +518,7 @@ export async function serverSyncSheetToApp(options?: { force?: boolean; targetUr
       byClan: new Map<string, ClanMemberRecord>(),
       byEmail: new Map<string, ClanMemberRecord>(),
       byFullName: new Map<string, ClanMemberRecord>(),
-      bySingleName: new Map<string, ClanMemberRecord>(),
+      bySingleName: new Map<string, ClanMemberRecord[]>(),
     };
     currentActiveMembers.forEach((m) => {
       const nid = normalizeCanonicalIdKey(m.id || m.recordId || "");
@@ -430,16 +532,23 @@ export async function serverSyncSheetToApp(options?: { force?: boolean; targetUr
       if (e) existingLookup.byEmail.set(e, m);
       if (fn && mn && ln) existingLookup.byFullName.set(`${fn}_${mn}_${ln}`, m);
       if (fn && ln) existingLookup.byFullName.set(`${fn}_${ln}`, m);
-      if (fn && !mn && !ln) existingLookup.bySingleName.set(fn, m);
+      if (fn && mn && !ln) existingLookup.byFullName.set(`${fn}_${mn}_`, m);
+      if (!fn && mn && ln) existingLookup.byFullName.set(`_${mn}_${ln}`, m);
+      if (fn && !mn && !ln) {
+        const arr = existingLookup.bySingleName.get(fn) || [];
+        arr.push(m);
+        existingLookup.bySingleName.set(fn, arr);
+      }
     });
 
     const validMembers: Record<string, any>[] = [];
     const blankIdNameKeys = new Set<string>();
     const rowsNeedingIdWriteback: Record<string, any>[] = [];
+    const usedBatchIds = new Set<string>();
     const nowMs = Date.now();
 
     rawRecords.forEach((row, idx) => {
-      const mapped = mapRowToClanMember(row, idx, existingLookup);
+      const mapped = mapRowToClanMember(row, idx, existingLookup, usedBatchIds);
       if (!mapped) return;
       if (isMemberIdDeleted(mapped.id, mapped.clanMemberNumber, mapped.email, mapped.firstName, mapped.lastName)) {
         return;
@@ -451,17 +560,23 @@ export async function serverSyncSheetToApp(options?: { force?: boolean; targetUr
         const ln = String(mapped.lastName || "").toLowerCase().trim();
         if (fn && ln) blankIdNameKeys.add(`name:${fn}_${ln}`);
         if (fn && mn && ln) blankIdNameKeys.add(`name:${fn}_${mn}_${ln}`);
+        if (fn && mn && !ln) blankIdNameKeys.add(`name:${fn}_${mn}_`);
+        if (!fn && mn && ln) blankIdNameKeys.add(`name:_${mn}_${ln}`);
         if (fn && !mn && !ln) blankIdNameKeys.add(`only_fn:${fn}`);
         if (!fn && !mn && ln) blankIdNameKeys.add(`only_ln:${ln}`);
+        if (!fn && mn && !ln) blankIdNameKeys.add(`only_mn:${mn}`);
       }
 
       if (mapped._needsIdWriteback) {
         const hasFullName = Boolean(mapped.firstName && mapped.lastName);
         const canWriteBackSafely = hasFullName || remoteSupportsSingleNameWriteback;
-        const wbKey = `${mapped.firstName.toLowerCase()}|${mapped.middleName.toLowerCase()}|${mapped.lastName.toLowerCase()}|${mapped.email.toLowerCase()}`;
+        const wbKey = `${mapped.firstName.toLowerCase()}|${mapped.middleName.toLowerCase()}|${mapped.lastName.toLowerCase()}|${mapped.email.toLowerCase()}|${String(mapped.fatherId || "").toLowerCase()}`;
         const lastAttempt = recentlyWrittenBackKeyMap.get(wbKey) || 0;
-        if (canWriteBackSafely && nowMs - lastAttempt > 60000) {
+        if (canWriteBackSafely && nowMs - lastAttempt > 45000) {
           recentlyWrittenBackKeyMap.set(wbKey, nowMs);
+          if (mapped.id) {
+            recentlyWrittenBackIdMap.set(normalizeCanonicalIdKey(mapped.id), nowMs);
+          }
           rowsNeedingIdWriteback.push(mapped);
         }
       }
@@ -476,6 +591,40 @@ export async function serverSyncSheetToApp(options?: { force?: boolean; targetUr
 
     if (validMembers.length === 0 && rawRecords.length > 0) {
       return { skipped: true, reason: "no_valid_named_rows" };
+    }
+
+    // Two-pass relationship resolution across Sheet rows + existing active DB members
+    // so Father Profile / Mother Profile / Spouse Profile / Sibling Profiles can use full names,
+    // first+middle names, first names, clan member numbers, or member IDs — including new rows in the same batch.
+    if (validMembers.length > 0) {
+      const sheetByNormId = new Map<string, any>();
+      validMembers.forEach((m) => {
+        const nk = normalizeCanonicalIdKey(m.id || m.recordId || "");
+        if (nk) sheetByNormId.set(nk, m);
+      });
+      const mergedResolutionPool: any[] = [...validMembers];
+      currentActiveMembers.forEach((dbm) => {
+        const nk = normalizeCanonicalIdKey(dbm.id || dbm.recordId || "");
+        if (nk && !sheetByNormId.has(nk)) {
+          mergedResolutionPool.push(dbm);
+        }
+      });
+      resolveRelationReferencesInPool(validMembers, {
+        referencePool: mergedResolutionPool,
+        onlyWhenActiveMatch: false,
+      });
+      if (rowsNeedingIdWriteback.length > 0) {
+        rowsNeedingIdWriteback.forEach((wb) => {
+          const nk = normalizeCanonicalIdKey(wb.id || wb.recordId || "");
+          const resolved = nk ? sheetByNormId.get(nk) : null;
+          if (resolved) {
+            wb.fatherId = resolved.fatherId;
+            wb.motherId = resolved.motherId;
+            wb.spouseId = resolved.spouseId;
+            wb.siblingIds = Array.isArray(resolved.siblingIds) ? resolved.siblingIds : [];
+          }
+        });
+      }
     }
 
     // Re-check outbound queue right before mutating local DB in case an App save/delete started during our GET
@@ -534,8 +683,11 @@ export async function serverSyncSheetToApp(options?: { force?: boolean; targetUr
         const dbLn = String(dbm.lastName || "").toLowerCase().trim();
         const dbName1 = dbFn && dbLn ? `name:${dbFn}_${dbLn}` : "";
         const dbName2 = dbFn && dbMn && dbLn ? `name:${dbFn}_${dbMn}_${dbLn}` : "";
+        const dbFnMn = dbFn && dbMn && !dbLn ? `name:${dbFn}_${dbMn}_` : "";
+        const dbMnLn = !dbFn && dbMn && dbLn ? `name:_${dbMn}_${dbLn}` : "";
         const dbOnlyFn = dbFn && !dbMn && !dbLn ? `only_fn:${dbFn}` : "";
         const dbOnlyLn = !dbFn && !dbMn && dbLn ? `only_ln:${dbLn}` : "";
+        const dbOnlyMn = !dbFn && dbMn && !dbLn ? `only_mn:${dbMn}` : "";
 
         const matchedByUniqueId =
           (dbId && sheetIdentSet.has(dbId)) ||
@@ -547,8 +699,11 @@ export async function serverSyncSheetToApp(options?: { force?: boolean; targetUr
           blankIdNameKeys.size > 0 &&
           ((dbName1 && blankIdNameKeys.has(dbName1)) ||
             (dbName2 && blankIdNameKeys.has(dbName2)) ||
+            (dbFnMn && blankIdNameKeys.has(dbFnMn)) ||
+            (dbMnLn && blankIdNameKeys.has(dbMnLn)) ||
             (dbOnlyFn && blankIdNameKeys.has(dbOnlyFn)) ||
-            (dbOnlyLn && blankIdNameKeys.has(dbOnlyLn)));
+            (dbOnlyLn && blankIdNameKeys.has(dbOnlyLn)) ||
+            (dbOnlyMn && blankIdNameKeys.has(dbOnlyMn)));
 
         const inSheet = Boolean(matchedByUniqueId || matchedByBlankIdRowName);
 
@@ -560,6 +715,14 @@ export async function serverSyncSheetToApp(options?: { force?: boolean; targetUr
           const newestTouchMs = Math.max(createdMs || 0, updatedMs || 0);
           const seenInSheetBefore = hasMemberEverBeenSeenInSheet(dbm);
           const hasExplicitPendingFlag = Boolean((dbm as any)._pendingSheetSync);
+          const wbAt = dbNormId ? (recentlyWrittenBackIdMap.get(dbNormId) || 0) : 0;
+          const isPendingWritebackGrace = (wbAt > 0 && nowMs - wbAt < 120000) || (createdMs > 0 && nowMs - createdMs < 90000);
+
+          // Protect newly added blank-ID Sheet rows whose permanent ID writeback is still settling
+          if (isPendingWritebackGrace) {
+            skippedDueToGrace++;
+            return;
+          }
 
           // If this member was created/edited by a user in a browser/Firestore and has NEVER been seen in Google Sheets before,
           // push it UP to Google Sheets instead of deleting it!
@@ -637,16 +800,33 @@ export async function serverSyncSheetToApp(options?: { force?: boolean; targetUr
       lastSheetSyncSignature = "";
     }
 
-    // 3. Automatically write back generated Member IDs to the Google Sheet so blank-ID rows get permanent IDs on the Sheet
-    if (rowsNeedingIdWriteback.length > 0) {
-      const writeBackClean = rowsNeedingIdWriteback.map((m) => {
-        const copy = { ...m };
-        delete copy._rawHadBlankId;
-        delete copy._needsIdWriteback;
-        return copy;
-      });
+    // 3. Automatically write back generated Member IDs AND unlinked reciprocal spouse/sibling cleanups to Google Sheets
+    let writeBackSucceeded = true;
+    const reciprocalUnlinked: any[] = Array.isArray((result as any)?.reciprocalUnlinkedMembers)
+      ? (result as any).reciprocalUnlinkedMembers
+      : [];
+    const combinedWriteBackMap = new Map<string, any>();
+    rowsNeedingIdWriteback.forEach((m) => {
+      const copy = { ...m };
+      delete copy._rawHadBlankId;
+      delete copy._needsIdWriteback;
+      delete copy._sheetRowHint;
+      const k = String(copy.id || copy.recordId || "").trim();
+      if (k) combinedWriteBackMap.set(k, copy);
+    });
+    reciprocalUnlinked.forEach((m) => {
+      if (!m) return;
+      const copy = { ...m };
+      delete copy._rawHadBlankId;
+      delete copy._needsIdWriteback;
+      delete copy._sheetRowHint;
+      const k = String(copy.id || copy.recordId || "").trim();
+      if (k && !combinedWriteBackMap.has(k)) combinedWriteBackMap.set(k, copy);
+    });
+    const writeBackClean = Array.from(combinedWriteBackMap.values());
+    if (writeBackClean.length > 0) {
       console.log(
-        `[ServerSync] Auto-writing back permanent Member ID(s) to Google Sheet for ${writeBackClean.length} newly added row(s)...`
+        `[ServerSync] Auto-writing back ${writeBackClean.length} member row(s) to Google Sheet (ID writebacks: ${rowsNeedingIdWriteback.length}, reciprocal unlinks: ${reciprocalUnlinked.length})...`
       );
       if (options?.targetUrlOverride) {
         // Direct write-back when testing against an explicit target URL override
@@ -654,9 +834,16 @@ export async function serverSyncSheetToApp(options?: { force?: boolean; targetUr
         const payload = writeBackClean.length === 1
           ? formatMemberForSheets(writeBackClean[0])
           : writeBackClean.map(formatMemberForSheets);
-        await runSerializedGoogleSheetsTask(() => postToGoogleSheetsWithRetry(url, payload, 2));
+        const wbRes = await runSerializedGoogleSheetsTask(() => postToGoogleSheetsWithRetry(url, payload, 2));
+        writeBackSucceeded = Boolean(wbRes && wbRes.ok);
+      } else if (writeBackClean.length <= 20) {
+        const wbRes = await syncMemberToGoogleSheetsImmediate(writeBackClean);
+        writeBackSucceeded = Boolean(wbRes && wbRes.ok && !wbRes.deferred);
       } else {
         await syncMemberToGoogleSheets(writeBackClean);
+      }
+      if (!writeBackSucceeded) {
+        lastSheetSyncSignature = "";
       }
     }
 

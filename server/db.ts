@@ -13,6 +13,7 @@ import {
   isFirestoreEnabled,
   isSheetsEnabled,
   isAuthoritativeSheetReady,
+  getAuthoritativeSheetSnapshot,
   isMemberInAuthoritativeSheetSnapshot,
   hasMemberEverBeenSeenInSheet,
   markPendingReconcile,
@@ -20,6 +21,7 @@ import {
   getPublicSyncMode,
   applyRemoteSyncModeState,
   clearPendingReconcile,
+  removePendingReconcileIds,
 } from "./syncMode";
 
 // 1. Load centralized configuration from firebase-applet-config.json
@@ -575,6 +577,702 @@ function normalizeBranchDisplayLabel(val: any): string {
   return map[s.toLowerCase()] || s;
 }
 
+function normalizeRelText(val: any): string {
+  return String(val || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[.,;:'"`]+/g, " ")
+    .trim()
+    .replace(/\s+/g, " ")
+    .toLowerCase();
+}
+
+function stripHonorificPrefix(text: string): string {
+  return String(text || "")
+    .trim()
+    .replace(/^(?:mzee|dr|prof|rev|fr|sr|eng|hon|chief|mr|mrs|ms|miss|mama|baba)\.?\s+/i, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+const FUZZY_NAME_MATCH_THRESHOLD = 0.75;
+const EXACT_ONLY_SHORT_TOKENS = /^(?:i|ii|iii|iv|v|vi|vii|viii|ix|x|jr|sr)$/;
+
+function damerauLevenshteinDistance(a: string, b: string): number {
+  const m = a.length;
+  const n = b.length;
+  if (m === 0) return n;
+  if (n === 0) return m;
+  const dp: number[][] = Array.from({ length: m + 1 }, () => new Array(n + 1).fill(0));
+  for (let i = 0; i <= m; i++) dp[i][0] = i;
+  for (let j = 0; j <= n; j++) dp[0][j] = j;
+  for (let i = 1; i <= m; i++) {
+    for (let j = 1; j <= n; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      let val = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + cost);
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) {
+        val = Math.min(val, dp[i - 2][j - 2] + 1);
+      }
+      dp[i][j] = val;
+    }
+  }
+  return dp[m][n];
+}
+
+function isOrderedSubsequence(shorter: string, longer: string): boolean {
+  let si = 0;
+  for (let li = 0; li < longer.length && si < shorter.length; li++) {
+    if (shorter[si] === longer[li]) si++;
+  }
+  return si === shorter.length;
+}
+
+export function computeFuzzyTokenSimilarity(aRaw: string, bRaw: string): number {
+  const a = String(aRaw || "").trim().toLowerCase();
+  const b = String(bRaw || "").trim().toLowerCase();
+  if (!a || !b) return 0;
+  if (a === b) return 1;
+  // Never fuzzy-match Roman numerals (I vs II) or 1-2 char tokens
+  if (a.length <= 2 || b.length <= 2 || EXACT_ONLY_SHORT_TOKENS.test(a) || EXACT_ONLY_SHORT_TOKENS.test(b)) {
+    return 0;
+  }
+  const maxLen = Math.max(a.length, b.length);
+  const dist = damerauLevenshteinDistance(a, b);
+  let sim = 1 - dist / maxLen;
+
+  const shorter = a.length <= b.length ? a : b;
+  const longer = a.length <= b.length ? b : a;
+  if (shorter.length >= 4 && shorter.slice(0, 2) === longer.slice(0, 2)) {
+    if (longer.startsWith(shorter)) {
+      const prefixSim = Math.min(0.97, 0.72 + 0.25 * (shorter.length / longer.length));
+      if (prefixSim > sim) sim = prefixSim;
+    } else if (shorter.length / longer.length >= 0.55 && isOrderedSubsequence(shorter, longer)) {
+      const subseqSim = Math.min(0.92, 0.62 + 0.28 * (shorter.length / longer.length));
+      if (subseqSim > sim) sim = subseqSim;
+    }
+  }
+  return Math.max(0, Math.min(1, sim));
+}
+
+function scoreOrderedTokenSequence(qTokens: string[], targetTokens: string[]): number {
+  if (qTokens.length === 0 || qTokens.length !== targetTokens.length) return 0;
+  let sum = 0;
+  for (let i = 0; i < qTokens.length; i++) {
+    const qt = qTokens[i];
+    const tt = targetTokens[i];
+    if (!qt || !tt) return 0;
+    let s = 0;
+    if (qt === tt) {
+      s = 1;
+    } else if (qt.length === 1 && !EXACT_ONLY_SHORT_TOKENS.test(tt) && tt.startsWith(qt)) {
+      s = 0.85;
+    } else {
+      s = computeFuzzyTokenSimilarity(qt, tt);
+    }
+    if (s < 0.55) return 0;
+    sum += s;
+  }
+  const avgTok = sum / qTokens.length;
+  const qStr = qTokens.join(" ");
+  const tStr = targetTokens.join(" ");
+  const strSim = 1 - damerauLevenshteinDistance(qStr, tStr) / Math.max(qStr.length, tStr.length);
+  return Math.max(0, Math.min(1, Math.max(avgTok, strSim)));
+}
+
+function scoreUnorderedTokenSubset(qTokens: string[], targetTokens: string[]): number {
+  if (qTokens.length === 0 || targetTokens.length < qTokens.length) return 0;
+  const pairs: Array<{ qi: number; ti: number; s: number }> = [];
+  for (let qi = 0; qi < qTokens.length; qi++) {
+    const qt = qTokens[qi];
+    for (let ti = 0; ti < targetTokens.length; ti++) {
+      const tt = targetTokens[ti];
+      let s = 0;
+      if (qt === tt) {
+        s = 1;
+      } else if (qt.length === 1 && !EXACT_ONLY_SHORT_TOKENS.test(tt) && tt.startsWith(qt)) {
+        s = 0.85;
+      } else {
+        s = computeFuzzyTokenSimilarity(qt, tt);
+      }
+      if (s >= 0.55) {
+        pairs.push({ qi, ti, s });
+      }
+    }
+  }
+  pairs.sort((a, b) => b.s - a.s);
+  const usedQ = new Set<number>();
+  const usedT = new Set<number>();
+  let sum = 0;
+  for (const p of pairs) {
+    if (usedQ.has(p.qi) || usedT.has(p.ti)) continue;
+    usedQ.add(p.qi);
+    usedT.add(p.ti);
+    sum += p.s;
+    if (usedQ.size === qTokens.length) break;
+  }
+  if (usedQ.size !== qTokens.length) return 0;
+  return Math.max(0, Math.min(1, sum / qTokens.length));
+}
+
+export function resolveMemberRelationReference(
+  rawVal: any,
+  membersPool: any[],
+  options?: {
+    selfMember?: any;
+    roleHint?: "father" | "mother" | "spouse" | "sibling" | string;
+    onlyWhenActiveMatch?: boolean;
+  }
+): string {
+  const rawStr = String(rawVal || "").trim();
+  if (!rawStr) return "";
+
+  const pool = Array.isArray(membersPool)
+    ? membersPool.filter((m) => {
+        if (!m) return false;
+        if (options?.onlyWhenActiveMatch !== false && (m.deleted || m.active === false)) return false;
+        return Boolean(m.id || m.recordId);
+      })
+    : [];
+
+  if (pool.length === 0) {
+    const bracketMatch = rawStr.match(/\[([^\]]+)\]/);
+    return bracketMatch && bracketMatch[1] ? bracketMatch[1].trim() : rawStr;
+  }
+
+  const selfId = String(options?.selfMember?.id || options?.selfMember?.recordId || "").trim();
+  const selfNormId = selfId ? normalizeCanonicalIdKey(selfId) : "";
+  const isSelf = (m: any): boolean => {
+    if (!selfId) return false;
+    const mid = String(m.id || m.recordId || "").trim();
+    if (!mid) return false;
+    return mid === selfId || (selfNormId !== "" && normalizeCanonicalIdKey(mid) === selfNormId);
+  };
+
+  const matchByIdOrClan = (token: string): string | null => {
+    const clean = String(token || "").trim();
+    if (!clean) return null;
+    const cleanLower = clean.toLowerCase();
+    const normClean = normalizeCanonicalIdKey(clean);
+
+    for (const m of pool) {
+      if (isSelf(m)) continue;
+      const mid = String(m.id || "").trim();
+      const mrid = String(m.recordId || "").trim();
+      if (
+        mid === clean ||
+        mrid === clean ||
+        mid.toLowerCase() === cleanLower ||
+        mrid.toLowerCase() === cleanLower ||
+        (normClean &&
+          (normalizeCanonicalIdKey(mid) === normClean || normalizeCanonicalIdKey(mrid) === normClean))
+      ) {
+        return mid || mrid;
+      }
+    }
+
+    const clanKeys = new Set<string>();
+    clanKeys.add(cleanLower);
+    clanKeys.add(cleanLower.replace(/[-\s]+/g, " "));
+    clanKeys.add(cleanLower.replace(/[-\s]+/g, "-"));
+    clanKeys.add(cleanLower.replace(/[-\s]+/g, ""));
+    if (/^\d{1,6}$/.test(clean)) {
+      const padded = clean.padStart(6, "0");
+      clanKeys.add(`clan ${padded}`);
+      clanKeys.add(`clan-${padded}`);
+      clanKeys.add(`clan${padded}`);
+      clanKeys.add(padded);
+    } else {
+      const clanNumMatch = cleanLower.match(/^clan[\s\-_]*0*(\d{1,6})$/i);
+      if (clanNumMatch) {
+        const padded = clanNumMatch[1].padStart(6, "0");
+        clanKeys.add(`clan ${padded}`);
+        clanKeys.add(`clan-${padded}`);
+        clanKeys.add(`clan${padded}`);
+      }
+    }
+
+    for (const m of pool) {
+      if (isSelf(m)) continue;
+      const cnum = String(m.clanMemberNumber || "").trim().toLowerCase();
+      if (!cnum) continue;
+      const cnumSpace = cnum.replace(/[-\s]+/g, " ");
+      const cnumCompact = cnum.replace(/[-\s]+/g, "");
+      if (clanKeys.has(cnum) || clanKeys.has(cnumSpace) || clanKeys.has(cnumCompact)) {
+        return String(m.id || m.recordId).trim();
+      }
+    }
+    return null;
+  };
+
+  let candidateText = rawStr;
+  const bracketMatch = rawStr.match(/\[([^\]]+)\]/);
+  if (bracketMatch && bracketMatch[1]) {
+    const inside = bracketMatch[1].trim();
+    const matchedInside = matchByIdOrClan(inside);
+    if (matchedInside) return matchedInside;
+    const prefix = rawStr.slice(0, rawStr.indexOf("[")).trim();
+    if (prefix) candidateText = prefix;
+    else candidateText = inside;
+  } else {
+    const parenMatch = rawStr.match(/\(([^)]+)\)\s*$/);
+    if (parenMatch && parenMatch[1]) {
+      const insideParen = parenMatch[1].trim();
+      const matchedParen = matchByIdOrClan(insideParen);
+      if (matchedParen) return matchedParen;
+      const prefixParen = rawStr.slice(0, rawStr.lastIndexOf("(")).trim();
+      if (prefixParen) candidateText = prefixParen;
+    }
+  }
+
+  const directMatch = matchByIdOrClan(candidateText) || (candidateText !== rawStr ? matchByIdOrClan(rawStr) : null);
+  if (directMatch) return directMatch;
+
+  const pickFromCandidates = (cands: any[]): string | null => {
+    const filtered = cands.filter((m) => !isSelf(m));
+    if (filtered.length === 0) return null;
+    if (filtered.length === 1) return String(filtered[0].id || filtered[0].recordId).trim();
+
+    let narrowed = filtered;
+    const role = String(options?.roleHint || "").toLowerCase().trim();
+    const selfSex = String(options?.selfMember?.sex || "").toLowerCase().trim();
+
+    if (role === "father") {
+      const males = narrowed.filter((m) => String(m.sex || "").toLowerCase().trim() === "male");
+      if (males.length === 1) return String(males[0].id || males[0].recordId).trim();
+      if (males.length > 0 && males.length < narrowed.length) narrowed = males;
+    } else if (role === "mother") {
+      const females = narrowed.filter((m) => String(m.sex || "").toLowerCase().trim() === "female");
+      if (females.length === 1) return String(females[0].id || females[0].recordId).trim();
+      if (females.length > 0 && females.length < narrowed.length) narrowed = females;
+    } else if (role === "spouse" && (selfSex === "male" || selfSex === "female")) {
+      const targetSex = selfSex === "male" ? "female" : "male";
+      const opp = narrowed.filter((m) => String(m.sex || "").toLowerCase().trim() === targetSex);
+      if (opp.length === 1) return String(opp[0].id || opp[0].recordId).trim();
+      if (opp.length > 0 && opp.length < narrowed.length) narrowed = opp;
+    }
+
+    const selfLn = normalizeRelText(options?.selfMember?.lastName);
+    if ((role === "father" || role === "sibling") && selfLn) {
+      const sameLast = narrowed.filter((m) => normalizeRelText(m.lastName) === selfLn);
+      if (sameLast.length === 1) return String(sameLast[0].id || sameLast[0].recordId).trim();
+      if (sameLast.length > 0 && sameLast.length < narrowed.length) narrowed = sameLast;
+    }
+
+    // Family-context disambiguation when multiple clan members share the same name
+    const selfM = options?.selfMember;
+    if (selfM && narrowed.length > 1) {
+      const findInPoolById = (refId: any) => {
+        const cleanRef = String(refId || "").trim();
+        if (!cleanRef) return null;
+        const normRef = normalizeCanonicalIdKey(cleanRef);
+        return (
+          pool.find((pm) => {
+            const pid = String(pm.id || pm.recordId || "").trim();
+            return pid === cleanRef || (normRef && normalizeCanonicalIdKey(pid) === normRef);
+          }) || null
+        );
+      };
+      if (role === "father" && selfM.motherId) {
+        const motherRec = findInPoolById(selfM.motherId);
+        const motherSpouseNorm = motherRec && motherRec.spouseId ? normalizeCanonicalIdKey(String(motherRec.spouseId)) : "";
+        if (motherSpouseNorm) {
+          const spouseHits = narrowed.filter((m) => normalizeCanonicalIdKey(String(m.id || m.recordId || "")) === motherSpouseNorm);
+          if (spouseHits.length === 1) return String(spouseHits[0].id || spouseHits[0].recordId).trim();
+        }
+      } else if (role === "mother" && selfM.fatherId) {
+        const fatherRec = findInPoolById(selfM.fatherId);
+        const fatherSpouseNorm = fatherRec && fatherRec.spouseId ? normalizeCanonicalIdKey(String(fatherRec.spouseId)) : "";
+        if (fatherSpouseNorm) {
+          const spouseHits = narrowed.filter((m) => normalizeCanonicalIdKey(String(m.id || m.recordId || "")) === fatherSpouseNorm);
+          if (spouseHits.length === 1) return String(spouseHits[0].id || spouseHits[0].recordId).trim();
+        }
+      }
+      if ((role === "father" || role === "mother") && Array.isArray(selfM.siblingIds) && selfM.siblingIds.length > 0) {
+        const parentField = role === "father" ? "fatherId" : "motherId";
+        const sibParentNorms = new Set<string>();
+        for (const sRef of selfM.siblingIds) {
+          const sRec = findInPoolById(sRef);
+          if (sRec && sRec[parentField]) sibParentNorms.add(normalizeCanonicalIdKey(String(sRec[parentField])));
+        }
+        if (sibParentNorms.size > 0) {
+          const sibParentHits = narrowed.filter((m) => sibParentNorms.has(normalizeCanonicalIdKey(String(m.id || m.recordId || ""))));
+          if (sibParentHits.length === 1) return String(sibParentHits[0].id || sibParentHits[0].recordId).trim();
+        }
+      }
+      if (role === "sibling" && (selfM.fatherId || selfM.motherId)) {
+        const selfFNorm = selfM.fatherId ? normalizeCanonicalIdKey(String(selfM.fatherId)) : "";
+        const selfMNorm = selfM.motherId ? normalizeCanonicalIdKey(String(selfM.motherId)) : "";
+        const sharedParentHits = narrowed.filter((m) => {
+          const mf = m.fatherId ? normalizeCanonicalIdKey(String(m.fatherId)) : "";
+          const mm = m.motherId ? normalizeCanonicalIdKey(String(m.motherId)) : "";
+          return (selfFNorm && mf === selfFNorm) || (selfMNorm && mm === selfMNorm);
+        });
+        if (sharedParentHits.length === 1) return String(sharedParentHits[0].id || sharedParentHits[0].recordId).trim();
+      }
+    }
+
+    return null;
+  };
+
+  const tryNameResolution = (queryRaw: string, allowFuzzy: boolean): { id: string | null; ambiguous: boolean } => {
+    const q = normalizeRelText(queryRaw);
+    if (!q) return { id: null, ambiguous: false };
+
+    const nonSelfPool = pool.filter((m) => !isSelf(m));
+
+    if (!allowFuzzy) {
+      // Tier A: Full 3-part name (first + middle + last) or canonical fullName
+      const tierA = nonSelfPool.filter((m) => {
+        const fn = normalizeRelText(m.firstName);
+        const mn = normalizeRelText(m.middleName);
+        const ln = normalizeRelText(m.lastName);
+        const full3 = [fn, mn, ln].filter(Boolean).join(" ");
+        const altFull = normalizeRelText(m.fullName);
+        return (full3 && full3 === q) || (altFull && altFull === q);
+      });
+      const resA = pickFromCandidates(tierA);
+      if (resA) return { id: resA, ambiguous: false };
+      if (tierA.length > 1) return { id: null, ambiguous: true };
+
+      // Tier B: first + last OR first + middle
+      const tierB = nonSelfPool.filter((m) => {
+        const fn = normalizeRelText(m.firstName);
+        const mn = normalizeRelText(m.middleName);
+        const ln = normalizeRelText(m.lastName);
+        const firstLast = fn && ln ? `${fn} ${ln}` : "";
+        const firstMiddle = fn && mn ? `${fn} ${mn}` : "";
+        return (firstLast && firstLast === q) || (firstMiddle && firstMiddle === q);
+      });
+      const resB = pickFromCandidates(tierB);
+      if (resB) return { id: resB, ambiguous: false };
+      if (tierB.length > 1) return { id: null, ambiguous: true };
+
+      // Tier C: middle + last
+      const tierC = nonSelfPool.filter((m) => {
+        const mn = normalizeRelText(m.middleName);
+        const ln = normalizeRelText(m.lastName);
+        const middleLast = mn && ln ? `${mn} ${ln}` : "";
+        return middleLast && middleLast === q;
+      });
+      const resC = pickFromCandidates(tierC);
+      if (resC) return { id: resC, ambiguous: false };
+      if (tierC.length > 1) return { id: null, ambiguous: true };
+
+      // Tier D: firstName only (e.g., "Deodatus", "Ngowi I", "Mremi")
+      const tierD = nonSelfPool.filter((m) => {
+        const fn = normalizeRelText(m.firstName);
+        return fn && fn === q;
+      });
+      const resD = pickFromCandidates(tierD);
+      if (resD) return { id: resD, ambiguous: false };
+      if (tierD.length > 1) return { id: null, ambiguous: true };
+
+      // Tier E: middleName only or lastName only if unique
+      const tierE = nonSelfPool.filter((m) => {
+        const mn = normalizeRelText(m.middleName);
+        const ln = normalizeRelText(m.lastName);
+        return (mn && mn === q) || (ln && ln === q);
+      });
+      const resE = pickFromCandidates(tierE);
+      if (resE) return { id: resE, ambiguous: false };
+      if (tierE.length > 1) return { id: null, ambiguous: true };
+
+      // Tier F1: Positional middle-initial match (e.g., "Deodatus V. Maliti" -> Deodatus Vincent Maliti)
+      const qTokens = q.split(/\s+/).filter(Boolean);
+      if (qTokens.length === 3) {
+        const tierMidInit = nonSelfPool.filter((m) => {
+          const fn = normalizeRelText(m.firstName);
+          const mn = normalizeRelText(m.middleName);
+          const ln = normalizeRelText(m.lastName);
+          return Boolean(
+            fn && mn && ln &&
+            fn === qTokens[0] &&
+            (mn === qTokens[1] || (qTokens[1].length === 1 && mn.startsWith(qTokens[1]))) &&
+            ln === qTokens[2]
+          );
+        });
+        const resMidInit = pickFromCandidates(tierMidInit);
+        if (resMidInit) return { id: resMidInit, ambiguous: false };
+        if (tierMidInit.length > 1) return { id: null, ambiguous: true };
+      }
+
+      // Tier F2: Reordered tokens (e.g., "Maliti Deodatus")
+      if (qTokens.length >= 2) {
+        const tierF = nonSelfPool.filter((m) => {
+          const nameTokens = [m.firstName, m.middleName, m.lastName, m.fullName]
+            .map((p) => normalizeRelText(p))
+            .filter(Boolean)
+            .join(" ")
+            .split(/\s+/)
+            .filter(Boolean);
+          if (nameTokens.length === 0) return false;
+          return qTokens.every((qt) =>
+            nameTokens.some((nt) => nt === qt || (qt.length === 1 && nt.startsWith(qt)))
+          );
+        });
+        if (tierF.length > 1) {
+          const fnLnMatched = tierF.filter((m) => {
+            const flTokens = [m.firstName, m.lastName]
+              .map((p) => normalizeRelText(p))
+              .filter(Boolean)
+              .join(" ")
+              .split(/\s+/)
+              .filter(Boolean);
+            return flTokens.length >= 2 && qTokens.every((qt) => flTokens.some((nt) => nt === qt));
+          });
+          if (fnLnMatched.length > 0 && fnLnMatched.length < tierF.length) {
+            const resFnLn = pickFromCandidates(fnLnMatched);
+            if (resFnLn) return { id: resFnLn, ambiguous: false };
+            if (fnLnMatched.length > 1) return { id: null, ambiguous: true };
+          }
+        }
+        const resF = pickFromCandidates(tierF);
+        if (resF) return { id: resF, ambiguous: false };
+        if (tierF.length > 1) return { id: null, ambiguous: true };
+      }
+
+      return { id: null, ambiguous: false };
+    }
+
+    // Tier G: Fuzzy Name Similarity (>= 75%) for typo-tolerant association
+    // (e.g., "Deonatu Vicent Malt" -> "Deodatus Vincent Maliti", "Vicent"/"vince"/"Vice" -> "Vincent")
+    const qTokens = q.split(/\s+/).filter(Boolean);
+    if (qTokens.length === 0) return { id: null, ambiguous: false };
+
+    const evaluateFuzzyBucket = (
+      scored: Array<{ member: any; score: number }>
+    ): { id: string | null; ambiguous: boolean } => {
+      const valid = scored.filter((item) => item.score >= FUZZY_NAME_MATCH_THRESHOLD);
+      if (valid.length === 0) return { id: null, ambiguous: false };
+      valid.sort((a, b) => b.score - a.score);
+      const topScore = valid[0].score;
+      const topCands = valid.filter((item) => topScore - item.score <= 0.035).map((item) => item.member);
+      const picked = pickFromCandidates(topCands);
+      if (picked) return { id: picked, ambiguous: false };
+      return { id: null, ambiguous: topCands.length > 1 };
+    };
+
+    if (qTokens.length >= 3) {
+      // G1: Positional full-name match ([first, middle, last] or fullName)
+      const g1 = nonSelfPool.map((m) => {
+        const fn = normalizeRelText(m.firstName);
+        const mn = normalizeRelText(m.middleName);
+        const ln = normalizeRelText(m.lastName);
+        const parts3 = [fn, mn, ln].filter(Boolean).join(" ").split(/\s+/).filter(Boolean);
+        const altParts = normalizeRelText(m.fullName).split(/\s+/).filter(Boolean);
+        let best = 0;
+        if (parts3.length === qTokens.length) best = Math.max(best, scoreOrderedTokenSequence(qTokens, parts3));
+        if (altParts.length === qTokens.length) best = Math.max(best, scoreOrderedTokenSequence(qTokens, altParts));
+        if (parts3.length > qTokens.length) {
+          best = Math.max(best, scoreOrderedTokenSequence(qTokens, parts3.slice(0, qTokens.length)));
+        }
+        return { member: m, score: best };
+      });
+      const rG1 = evaluateFuzzyBucket(g1);
+      if (rG1.id || rG1.ambiguous) return rG1;
+
+      // G2: Unordered / subset token match
+      const g2 = nonSelfPool.map((m) => {
+        const allToks = [m.firstName, m.middleName, m.lastName, m.fullName]
+          .map((p) => normalizeRelText(p))
+          .filter(Boolean)
+          .join(" ")
+          .split(/\s+/)
+          .filter(Boolean);
+        const uniqToks = Array.from(new Set(allToks));
+        return { member: m, score: scoreUnorderedTokenSubset(qTokens, uniqToks) };
+      });
+      const rG2 = evaluateFuzzyBucket(g2);
+      if (rG2.id || rG2.ambiguous) return rG2;
+    } else if (qTokens.length === 2) {
+      // G1: Ordered [first, last], [first, middle], or leading two tokens of firstName (e.g. "Ngow I")
+      const g1 = nonSelfPool.map((m) => {
+        const fn = normalizeRelText(m.firstName);
+        const mn = normalizeRelText(m.middleName);
+        const ln = normalizeRelText(m.lastName);
+        const fnToks = fn ? fn.split(/\s+/).filter(Boolean) : [];
+        let best = 0;
+        if (fn && ln && fnToks.length === 1) best = Math.max(best, scoreOrderedTokenSequence(qTokens, [fn, ln]));
+        if (fn && mn && fnToks.length === 1) best = Math.max(best, scoreOrderedTokenSequence(qTokens, [fn, mn]));
+        if (fnToks.length >= 2) best = Math.max(best, scoreOrderedTokenSequence(qTokens, [fnToks[0], fnToks[1]]));
+        if (fnToks.length >= 1 && ln) best = Math.max(best, scoreOrderedTokenSequence(qTokens, [fnToks[0], ln]));
+        return { member: m, score: best };
+      });
+      const rG1 = evaluateFuzzyBucket(g1);
+      if (rG1.id || rG1.ambiguous) return rG1;
+
+      // G2: Ordered [middle, last]
+      const g2 = nonSelfPool.map((m) => {
+        const mn = normalizeRelText(m.middleName);
+        const ln = normalizeRelText(m.lastName);
+        return { member: m, score: mn && ln ? scoreOrderedTokenSequence(qTokens, [mn, ln]) : 0 };
+      });
+      const rG2 = evaluateFuzzyBucket(g2);
+      if (rG2.id || rG2.ambiguous) return rG2;
+
+      // G3a: Reordered [first, last] (e.g. "Malt Deonatu" -> Deodatus Vincent Maliti over Victor Deodatus Maliti)
+      const g3fl = nonSelfPool.map((m) => {
+        const fn = normalizeRelText(m.firstName);
+        const ln = normalizeRelText(m.lastName);
+        const flToks = [fn, ln].filter(Boolean).join(" ").split(/\s+/).filter(Boolean);
+        return { member: m, score: flToks.length >= 2 ? scoreUnorderedTokenSubset(qTokens, Array.from(new Set(flToks))) : 0 };
+      });
+      const rG3fl = evaluateFuzzyBucket(g3fl);
+      if (rG3fl.id || rG3fl.ambiguous) return rG3fl;
+
+      // G3b: Reordered 2-token subset across all name parts
+      const g3 = nonSelfPool.map((m) => {
+        const allToks = [m.firstName, m.middleName, m.lastName, m.fullName]
+          .map((p) => normalizeRelText(p))
+          .filter(Boolean)
+          .join(" ")
+          .split(/\s+/)
+          .filter(Boolean);
+        const uniqToks = Array.from(new Set(allToks));
+        return { member: m, score: scoreUnorderedTokenSubset(qTokens, uniqToks) };
+      });
+      const rG3 = evaluateFuzzyBucket(g3);
+      if (rG3.id || rG3.ambiguous) return rG3;
+    } else if (q.length >= 3) {
+      // Single-word fuzzy match (e.g. "Vicent", "vince", "Vice", "Deonatu", "Monical", "Mrem")
+      // G1: firstName (or single-word fullName)
+      const g1 = nonSelfPool.map((m) => {
+        const fn = normalizeRelText(m.firstName);
+        const fnFirstTok = fn ? fn.split(/\s+/)[0] : "";
+        const alt = normalizeRelText(m.fullName);
+        let best = 0;
+        if (fn && !fn.includes(" ")) best = Math.max(best, computeFuzzyTokenSimilarity(q, fn));
+        else if (fnFirstTok) best = Math.max(best, computeFuzzyTokenSimilarity(q, fnFirstTok));
+        if (alt && !alt.includes(" ")) best = Math.max(best, computeFuzzyTokenSimilarity(q, alt));
+        return { member: m, score: best };
+      });
+      const rG1 = evaluateFuzzyBucket(g1);
+      if (rG1.id || rG1.ambiguous) return rG1;
+
+      // G2: middleName or lastName if unique
+      const g2 = nonSelfPool.map((m) => {
+        const mn = normalizeRelText(m.middleName);
+        const ln = normalizeRelText(m.lastName);
+        const sMn = mn && !mn.includes(" ") ? computeFuzzyTokenSimilarity(q, mn) : 0;
+        const sLn = ln && !ln.includes(" ") ? computeFuzzyTokenSimilarity(q, ln) : 0;
+        return { member: m, score: Math.max(sMn, sLn) };
+      });
+      const rG2 = evaluateFuzzyBucket(g2);
+      if (rG2.id || rG2.ambiguous) return rG2;
+    }
+
+    return { id: null, ambiguous: false };
+  };
+
+  // Phase 1: Exact name matching (with and without honorific prefix)
+  const exactMatch = tryNameResolution(candidateText, false);
+  if (exactMatch.id) return exactMatch.id;
+
+  const strippedText = stripHonorificPrefix(candidateText);
+  const hasStrippedDiff = Boolean(strippedText && strippedText.toLowerCase() !== candidateText.toLowerCase());
+  if (!exactMatch.ambiguous && hasStrippedDiff) {
+    const exactStripped = tryNameResolution(strippedText, false);
+    if (exactStripped.id) return exactStripped.id;
+    if (exactStripped.ambiguous) {
+      if (bracketMatch && bracketMatch[1]) return bracketMatch[1].trim();
+      return rawStr;
+    }
+  }
+
+  // Phase 2: Fuzzy name similarity matching (>= 75%) when exact match found no candidate
+  if (!exactMatch.ambiguous) {
+    const fuzzyQuery = hasStrippedDiff ? strippedText : candidateText;
+    const fuzzyMatch = tryNameResolution(fuzzyQuery, true);
+    if (fuzzyMatch.id) return fuzzyMatch.id;
+  }
+
+  if (bracketMatch && bracketMatch[1]) {
+    return bracketMatch[1].trim();
+  }
+  return rawStr;
+}
+
+export function resolveRelationReferencesInPool<T extends Record<string, any>>(
+  membersList: T[],
+  options?: {
+    referencePool?: any[];
+    onlyWhenActiveMatch?: boolean;
+    onResolvedMutation?: (rec: T) => void;
+  }
+): T[] {
+  if (!Array.isArray(membersList) || membersList.length === 0) return membersList;
+  const pool =
+    Array.isArray(options?.referencePool) && options.referencePool.length > 0
+      ? options.referencePool
+      : membersList;
+
+  for (const m of membersList) {
+    if (!m || m.deleted || m.active === false) continue;
+    const selfId = String(m.id || m.recordId || "").trim();
+    const selfNorm = selfId ? normalizeCanonicalIdKey(selfId) : "";
+    let changed = false;
+
+    const roles: Array<{ field: "fatherId" | "motherId" | "spouseId"; roleHint: "father" | "mother" | "spouse" }> = [
+      { field: "fatherId", roleHint: "father" },
+      { field: "motherId", roleHint: "mother" },
+      { field: "spouseId", roleHint: "spouse" },
+    ];
+
+    for (const { field, roleHint } of roles) {
+      const raw = (m as any)[field];
+      if (!raw || typeof raw !== "string") continue;
+      const trimmed = raw.trim();
+      if (!trimmed) continue;
+      const resolved = resolveMemberRelationReference(trimmed, pool, {
+        selfMember: m,
+        roleHint,
+        onlyWhenActiveMatch: options?.onlyWhenActiveMatch,
+      });
+      if (resolved && resolved !== trimmed) {
+        if (selfId && (resolved === selfId || (selfNorm && normalizeCanonicalIdKey(resolved) === selfNorm))) {
+          continue;
+        }
+        (m as any)[field] = resolved;
+        changed = true;
+      }
+    }
+
+    if (Array.isArray((m as any).siblingIds) && (m as any).siblingIds.length > 0) {
+      const nextSibs: string[] = [];
+      const seenSib = new Set<string>();
+      for (const sRaw of (m as any).siblingIds) {
+        const sTrim = String(sRaw || "").trim();
+        if (!sTrim) continue;
+        const resolved = resolveMemberRelationReference(sTrim, pool, {
+          selfMember: m,
+          roleHint: "sibling",
+          onlyWhenActiveMatch: options?.onlyWhenActiveMatch,
+        });
+        if (!resolved) continue;
+        if (selfId && (resolved === selfId || (selfNorm && normalizeCanonicalIdKey(resolved) === selfNorm))) continue;
+        if (!seenSib.has(resolved)) {
+          seenSib.add(resolved);
+          nextSibs.push(resolved);
+        }
+      }
+      const prevSibs = (m as any).siblingIds.map((x: any) => String(x || "").trim());
+      if (
+        nextSibs.length !== prevSibs.length ||
+        nextSibs.some((val, i) => val !== prevSibs[i])
+      ) {
+        (m as any).siblingIds = nextSibs;
+        changed = true;
+      }
+    }
+
+    if (changed && options?.onResolvedMutation) {
+      options.onResolvedMutation(m);
+    }
+  }
+
+  return membersList;
+}
+
 let onNewerFirestoreRecordsCb: ((records: ClanMemberRecord[]) => void) | null = null;
 
 export const dbEngine = {
@@ -605,7 +1303,8 @@ export const dbEngine = {
         }
         return true;
       });
-      return deduplicateMembersList(filtered);
+      const deduped = deduplicateMembersList(filtered);
+      return resolveRelationReferencesInPool(deduped, { onlyWhenActiveMatch: true });
     };
 
     if (!isServerFirestoreAvailable()) {
@@ -626,10 +1325,13 @@ export const dbEngine = {
 
       const modeState = getSyncModeState();
       const pendingFsDeletes = new Set((modeState.pendingFirestoreDeletedIds || []).map((s) => String(s || "").trim()).filter(Boolean));
+      const pendingFsUpserts = new Set((modeState.pendingFirestoreMemberIds || []).map((s) => normalizeCanonicalIdKey(s)).filter(Boolean));
       const useSheetAuthority = !includeDeleted && isSheetsEnabled() && !modeState.pendingReconcileToSheets && isAuthoritativeSheetReady();
       const staleFirestoreIds: string[] = [];
       const newerFromFirestore: ClanMemberRecord[] = [];
       const nowMs = Date.now();
+
+      const parsedRemoteEntries: Array<{ mId: string; key: string; data: any; item: ClanMemberRecord; isDeletedInRegistry: boolean; hadRawRelChange: boolean }> = [];
 
       docs.forEach(({ id: docId, data }) => {
         if (data && docId !== "test-connection-check") {
@@ -655,76 +1357,126 @@ export const dbEngine = {
           if (includeDeleted || !item.deleted) {
             const key = normalizeCanonicalIdKey(mId);
             if (key) {
-              const existingLocal = mergedByNormId.get(key);
-              // Do NOT resurrect stale Cloud Firestore docs that were previously on Google Sheets and deleted there;
-              // however, DO keep & push UP human-created Firestore docs that were NEVER yet synced to Google Sheets!
-              if (!existingLocal && useSheetAuthority) {
-                const inLiveSheet = isMemberInAuthoritativeSheetSnapshot({
-                  id: mId,
-                  recordId: data.recordId || mId,
-                  clanMemberNumber: mClan,
-                  email: mEmail,
-                  firstName: data.firstName || data.first_name || "",
-                  middleName: data.middleName || data.middle_name || "",
-                  lastName: data.lastName || data.last_name || "",
-                });
-                if (!inLiveSheet) {
-                  const seenInSheetBefore = hasMemberEverBeenSeenInSheet({
-                    id: mId,
-                    recordId: data.recordId || mId,
-                    clanMemberNumber: mClan,
-                    email: mEmail,
-                  });
-                  const createdMs = data.createdAt ? new Date(data.createdAt).getTime() : 0;
-                  const updatedMs = data.updatedAt ? new Date(data.updatedAt).getTime() : 0;
-                  const touchMs = Math.max(createdMs || 0, updatedMs || 0);
-                  const actor = String(data.updatedBy || data.lastModifiedBy || data.createdBy || data.createdByEmail || "").toLowerCase().trim();
-                  const isSystemDoc = !actor || actor === "server_autosync" || actor === "google_sheets_sync" || actor === "google_sheets_autosync";
-                  const isRecentUnsyncedHumanDoc = Boolean(
-                    !seenInSheetBefore &&
-                    !isDeletedInRegistry &&
-                    (data._pendingSheetSync || (!isSystemDoc && touchMs > 0 && (nowMs - touchMs) < 14 * 24 * 60 * 60 * 1000) || (createdMs > 0 && (nowMs - createdMs) < 45000))
-                  );
-                  if (!isRecentUnsyncedHumanDoc) {
-                    staleFirestoreIds.push(mId);
-                    return;
-                  }
-                }
-              }
-              let winner = pickNewerMemberRecord(existingLocal, item);
-              if (winner === item && existingLocal) {
-                const localMs = parseRecordTimestampMs(existingLocal);
-                const remoteMs = parseRecordTimestampMs(item);
-                const remoteActor = String((item as any).updatedBy || (item as any).lastModifiedBy || "").toLowerCase().trim();
-                const remoteIsSystemOrReconcile = !remoteActor || remoteActor === "server_autosync" || remoteActor === "google_sheets_sync" || remoteActor === "google_sheets_autosync" || remoteActor === "firestore_sheet_reconcile";
-                const sheetHasParentLostInFs = Boolean(
-                  useSheetAuthority &&
-                  ((existingLocal.fatherId && !item.fatherId) || (existingLocal.motherId && !item.motherId))
-                );
-                if (sheetHasParentLostInFs && (remoteIsSystemOrReconcile || remoteMs <= localMs + 5000)) {
-                  winner = existingLocal;
-                  markPendingReconcile("firestore", "upsert", existingLocal.id || mId);
-                } else if (remoteMs > localMs + 2000) {
-                  // If Cloud Firestore has a genuinely newer edit from another host/browser, mirror it to Google Sheets too
-                  const compareKeys = [
-                    "firstName", "middleName", "lastName", "clanMemberNumber", "branchType", "sex",
-                    "honorific", "dob", "birthPeriod", "placeOfBirth", "dod", "deathAge", "causeOfDeath",
-                    "fatherId", "motherId", "spouseId", "maritalStatus", "education", "course",
-                    "employment", "occupation", "organization", "religion", "denomination",
-                    "phone", "whatsapp", "email", "location", "narrative", "deceased"
-                  ];
-                  const differsFromLocal = compareKeys.some((ck) => String((existingLocal as any)[ck] ?? "") !== String((item as any)[ck] ?? ""));
-                  if (differsFromLocal) {
-                    newerFromFirestore.push(item);
-                  }
-                }
-              } else if (winner === item && !existingLocal) {
-                newerFromFirestore.push(item);
-              }
-              mergedByNormId.set(key, winner);
+              parsedRemoteEntries.push({ mId, key, data, item, isDeletedInRegistry, hadRawRelChange: false });
             }
           }
         }
+      });
+
+      const relResolutionPool = deduplicateMembersList([
+        ...localList,
+        ...parsedRemoteEntries.filter((e) => !e.item.deleted).map((e) => e.item),
+      ]);
+      parsedRemoteEntries.forEach((entry) => {
+        if (entry.item.deleted) return;
+        resolveRelationReferencesInPool([entry.item], {
+          referencePool: relResolutionPool,
+          onlyWhenActiveMatch: true,
+          onResolvedMutation: () => {
+            entry.hadRawRelChange = true;
+          },
+        });
+      });
+
+      parsedRemoteEntries.forEach(({ mId, key, data, item, isDeletedInRegistry, hadRawRelChange }) => {
+        const mClan = String(data.clanMemberNumber || data.clan_member_number || "").trim().toUpperCase();
+        const mEmail = String(data.email || "").trim().toLowerCase();
+        const existingLocal = mergedByNormId.get(key);
+        // Do NOT resurrect stale Cloud Firestore docs that were previously on Google Sheets and deleted there;
+        // however, DO keep & push UP human-created Firestore docs that were NEVER yet synced to Google Sheets!
+        if (!existingLocal && useSheetAuthority) {
+          const inLiveSheet = isMemberInAuthoritativeSheetSnapshot({
+            id: mId,
+            recordId: data.recordId || mId,
+            clanMemberNumber: mClan,
+            email: mEmail,
+            firstName: data.firstName || data.first_name || "",
+            middleName: data.middleName || data.middle_name || "",
+            lastName: data.lastName || data.last_name || "",
+          });
+          if (!inLiveSheet) {
+            const seenInSheetBefore = hasMemberEverBeenSeenInSheet({
+              id: mId,
+              recordId: data.recordId || mId,
+              clanMemberNumber: mClan,
+              email: mEmail,
+            });
+            const createdMs = data.createdAt ? new Date(data.createdAt).getTime() : 0;
+            const updatedMs = data.updatedAt ? new Date(data.updatedAt).getTime() : 0;
+            const touchMs = Math.max(createdMs || 0, updatedMs || 0);
+            const actor = String(data.updatedBy || data.lastModifiedBy || data.createdBy || data.createdByEmail || "").toLowerCase().trim();
+            const isSystemDoc = !actor || actor === "server_autosync" || actor === "google_sheets_sync" || actor === "google_sheets_autosync";
+            const isRecentUnsyncedHumanDoc = Boolean(
+              !seenInSheetBefore &&
+              !isDeletedInRegistry &&
+              (data._pendingSheetSync || (!isSystemDoc && touchMs > 0 && (nowMs - touchMs) < 14 * 24 * 60 * 60 * 1000) || (createdMs > 0 && (nowMs - createdMs) < 45000))
+            );
+            if (!isRecentUnsyncedHumanDoc) {
+              staleFirestoreIds.push(mId);
+              return;
+            }
+          }
+        }
+        let winner = pickNewerMemberRecord(existingLocal, item);
+        const compareKeys = [
+          "firstName", "middleName", "lastName", "clanMemberNumber", "branchType", "sex",
+          "honorific", "dob", "birthPeriod", "placeOfBirth", "dod", "deathAge", "causeOfDeath",
+          "fatherId", "motherId", "spouseId", "maritalStatus", "education", "course",
+          "employment", "occupation", "organization", "religion", "denomination",
+          "phone", "whatsapp", "email", "location", "narrative", "deceased"
+        ];
+        const differsOnFields = (a: any, b: any): boolean => {
+          if (compareKeys.some((ck) => String(a?.[ck] ?? "") !== String(b?.[ck] ?? ""))) return true;
+          const aSibs = Array.isArray(a?.siblingIds) ? a.siblingIds.map((s: any) => String(s || "").trim()).filter(Boolean).sort().join("|") : "";
+          const bSibs = Array.isArray(b?.siblingIds) ? b.siblingIds.map((s: any) => String(s || "").trim()).filter(Boolean).sort().join("|") : "";
+          return aSibs !== bSibs;
+        };
+
+        if (winner === item && existingLocal) {
+          const localMs = parseRecordTimestampMs(existingLocal);
+          const remoteMs = parseRecordTimestampMs(item);
+          const sheetSyncedAtMs = useSheetAuthority ? (getAuthoritativeSheetSnapshot().syncedAt || 0) : 0;
+          const sheetFreshBoundMs = Math.max(localMs, sheetSyncedAtMs);
+          const remoteActor = String((item as any).updatedBy || (item as any).lastModifiedBy || "").toLowerCase().trim();
+          const remoteIsSystemOrReconcile = !remoteActor || remoteActor === "server_autosync" || remoteActor === "google_sheets_sync" || remoteActor === "google_sheets_autosync" || remoteActor === "firestore_sheet_reconcile";
+          const localSibs = Array.isArray((existingLocal as any).siblingIds) ? (existingLocal as any).siblingIds : [];
+          const remoteSibs = Array.isArray((item as any).siblingIds) ? (item as any).siblingIds : [];
+          const localSibsKey = localSibs.map((s: any) => String(s || "").trim()).filter(Boolean).sort().join("|");
+          const remoteSibsKey = remoteSibs.map((s: any) => String(s || "").trim()).filter(Boolean).sort().join("|");
+          const sheetRelDiffers = Boolean(
+            String(existingLocal.fatherId || "").trim() !== String(item.fatherId || "").trim() ||
+            String(existingLocal.motherId || "").trim() !== String(item.motherId || "").trim() ||
+            String(existingLocal.spouseId || "").trim() !== String(item.spouseId || "").trim() ||
+            localSibsKey !== remoteSibsKey
+          );
+          const anyFieldDiffers = sheetRelDiffers || differsOnFields(existingLocal, item);
+          const sheetIsAuthoritativeOverFs = Boolean(
+            pendingFsUpserts.has(key) ||
+            (useSheetAuthority && anyFieldDiffers && (
+              remoteIsSystemOrReconcile ||
+              remoteMs <= sheetFreshBoundMs + 5000
+            ))
+          );
+          if (sheetIsAuthoritativeOverFs) {
+            winner = existingLocal;
+            markPendingReconcile("firestore", "upsert", existingLocal.id || mId);
+          } else if (!remoteIsSystemOrReconcile && remoteMs > sheetFreshBoundMs + 5000) {
+            if (anyFieldDiffers) {
+              newerFromFirestore.push(item);
+            } else if (hadRawRelChange) {
+              markPendingReconcile("firestore", "upsert", existingLocal.id || mId);
+            }
+          } else if (hadRawRelChange) {
+            markPendingReconcile("firestore", "upsert", existingLocal.id || mId);
+          }
+        } else if (winner === existingLocal && existingLocal) {
+          if (hadRawRelChange || differsOnFields(existingLocal, item)) {
+            markPendingReconcile("firestore", "upsert", existingLocal.id || mId);
+          }
+        } else if (winner === item && !existingLocal) {
+          newerFromFirestore.push(item);
+        }
+        mergedByNormId.set(key, winner);
       });
 
       if (staleFirestoreIds.length > 0) {
@@ -734,7 +1486,10 @@ export const dbEngine = {
         try { onNewerFirestoreRecordsCb(newerFromFirestore); } catch {}
       }
 
-      const finalDeduplicated = deduplicateMembersList(Array.from(mergedByNormId.values()));
+      const finalDeduplicated = resolveRelationReferencesInPool(
+        deduplicateMembersList(Array.from(mergedByNormId.values())),
+        { onlyWhenActiveMatch: true }
+      );
       if (!includeDeleted) {
         writeJsonFile(membersJsonPath, finalDeduplicated);
       }
@@ -799,7 +1554,7 @@ export const dbEngine = {
     return localMatch || remoteMatch;
   },
 
-  // Helper: extract clean member ID from raw string or "Name [ID]" format
+  // Helper: extract clean member ID/text from raw string or "Name [ID]" format
   extractMemberRefId: (val: any): string => {
     if (!val) return "";
     const s = String(val).trim();
@@ -808,8 +1563,19 @@ export const dbEngine = {
     return s;
   },
 
+  resolveMemberRelationRef: (
+    rawVal: any,
+    membersPool: any[],
+    options?: {
+      selfMember?: any;
+      roleHint?: "father" | "mother" | "spouse" | "sibling" | string;
+    }
+  ): string => {
+    return resolveMemberRelationReference(rawVal, membersPool, options);
+  },
+
   // Helper: normalize siblingIds input into a clean, deduplicated array of member IDs (excluding self)
-  normalizeSiblingIds: (raw: any, selfId?: string): string[] => {
+  normalizeSiblingIds: (raw: any, selfId?: string, membersPool?: any[], selfMember?: any): string[] => {
     let list: any[] = [];
     if (Array.isArray(raw)) {
       list = raw;
@@ -821,24 +1587,27 @@ export const dbEngine = {
             const parsed = JSON.parse(trimmed);
             list = Array.isArray(parsed) ? parsed : [trimmed];
           } catch {
-            list = trimmed.split(/[;,]/);
+            list = trimmed.split(/[;,\r\n]+/);
           }
         } else {
-          list = trimmed.split(/[;,]/);
+          list = trimmed.split(/[;,\r\n]+/);
         }
       }
     }
 
     const cleanSelf = selfId ? dbEngine.extractMemberRefId(selfId) : "";
+    const cleanSelfNorm = normalizeCanonicalIdKey(cleanSelf);
     const seen = new Set<string>();
     const result: string[] = [];
     for (const item of list) {
-      const cleanId = dbEngine.extractMemberRefId(item);
-      if (!cleanId) continue;
-      if (cleanSelf && cleanId === cleanSelf) continue;
-      if (!seen.has(cleanId)) {
-        seen.add(cleanId);
-        result.push(cleanId);
+      let resolved = Array.isArray(membersPool) && membersPool.length > 0
+        ? resolveMemberRelationReference(item, membersPool, { selfMember, roleHint: "sibling" })
+        : dbEngine.extractMemberRefId(item);
+      if (!resolved) continue;
+      if (cleanSelf && (resolved === cleanSelf || (cleanSelfNorm && normalizeCanonicalIdKey(resolved) === cleanSelfNorm))) continue;
+      if (!seen.has(resolved)) {
+        seen.add(resolved);
+        result.push(resolved);
       }
     }
     return result;
@@ -993,18 +1762,31 @@ export const dbEngine = {
       ? safeExplicit
       : (safeClanSlug ? `rec-clan-${safeClanSlug}` : ("rec-" + Date.now() + "-" + crypto.randomBytes(4).toString("hex")));
 
-    // Normalize sibling array (clean IDs, no self-reference, deduplicated)
-    const siblingIds = dbEngine.normalizeSiblingIds(rawBody.siblingIds, memberId);
-
-    const newRecord: ClanMemberRecord = {
+    const existingPoolForRefs = readJsonFile(membersJsonPath).filter(
+      (m: any) => m && !m.deleted && m.active !== false
+    );
+    const selfStubForRefs = {
       id: memberId,
       recordId: memberId,
-      clanMemberNumber: cleanCNum,
       firstName: String(rawBody.firstName || rawBody.first_name || "").trim(),
       middleName: String(rawBody.middleName || rawBody.middle_name || "").trim(),
       lastName: String(rawBody.lastName || rawBody.last_name || "").trim(),
       sex: String(rawBody.sex || rawBody.gender || "").trim(),
       branchType: String(rawBody.branchType || rawBody.branch_type || "").trim(),
+    };
+
+    // Normalize sibling array (resolve ID, Clan Member Number, or Member Name; no self-reference, deduplicated)
+    const siblingIds = dbEngine.normalizeSiblingIds(rawBody.siblingIds, memberId, existingPoolForRefs, selfStubForRefs);
+
+    const newRecord: ClanMemberRecord = {
+      id: memberId,
+      recordId: memberId,
+      clanMemberNumber: cleanCNum,
+      firstName: selfStubForRefs.firstName,
+      middleName: selfStubForRefs.middleName,
+      lastName: selfStubForRefs.lastName,
+      sex: selfStubForRefs.sex,
+      branchType: selfStubForRefs.branchType,
       honorific: String(rawBody.honorific || "").trim(),
       dob: String(rawBody.dob || rawBody.date_of_birth || "").trim(),
       placeOfBirth: String(rawBody.placeOfBirth || rawBody.place_of_birth || "").trim(),
@@ -1014,9 +1796,9 @@ export const dbEngine = {
       ageCategory: String(rawBody.ageCategory || rawBody.age_category || "").trim(),
       deathAge: rawBody.deathAge != null ? String(rawBody.deathAge) : "",
       causeOfDeath: String(rawBody.causeOfDeath || rawBody.cause_of_death || "").trim(),
-      fatherId: String(rawBody.fatherId || rawBody.father_id || "").trim(),
-      motherId: String(rawBody.motherId || rawBody.mother_id || "").trim(),
-      spouseId: String(rawBody.spouseId || rawBody.spouse_id || "").trim(),
+      fatherId: resolveMemberRelationReference(rawBody.fatherId || rawBody.father_id || "", existingPoolForRefs, { selfMember: selfStubForRefs, roleHint: "father" }),
+      motherId: resolveMemberRelationReference(rawBody.motherId || rawBody.mother_id || "", existingPoolForRefs, { selfMember: selfStubForRefs, roleHint: "mother" }),
+      spouseId: resolveMemberRelationReference(rawBody.spouseId || rawBody.spouse_id || "", existingPoolForRefs, { selfMember: selfStubForRefs, roleHint: "spouse" }),
       siblingIds,
       maritalStatus: String(rawBody.maritalStatus || rawBody.marital_status || "").trim(),
       education: String(rawBody.education || "").trim(),
@@ -1162,8 +1944,30 @@ export const dbEngine = {
       normalizedUpdates[k] = v;
     }
 
+    const existingPoolForUpdate = readJsonFile(membersJsonPath).filter(
+      (m: any) => m && !m.deleted && m.active !== false
+    );
+    const selfRefCtx = {
+      id: canonicalId,
+      recordId: canonicalId,
+      firstName: normalizedUpdates.firstName ?? existing?.firstName ?? "",
+      middleName: normalizedUpdates.middleName ?? existing?.middleName ?? "",
+      lastName: normalizedUpdates.lastName ?? existing?.lastName ?? "",
+      sex: normalizedUpdates.sex ?? existing?.sex ?? "",
+      branchType: normalizedUpdates.branchType ?? existing?.branchType ?? "",
+    };
+
     if (hasSiblingUpdate) {
-      normalizedUpdates.siblingIds = dbEngine.normalizeSiblingIds(updates.siblingIds, canonicalId);
+      normalizedUpdates.siblingIds = dbEngine.normalizeSiblingIds(updates.siblingIds, canonicalId, existingPoolForUpdate, selfRefCtx);
+    }
+    if (Object.prototype.hasOwnProperty.call(normalizedUpdates, "fatherId") && normalizedUpdates.fatherId) {
+      normalizedUpdates.fatherId = resolveMemberRelationReference(normalizedUpdates.fatherId, existingPoolForUpdate, { selfMember: selfRefCtx, roleHint: "father" });
+    }
+    if (Object.prototype.hasOwnProperty.call(normalizedUpdates, "motherId") && normalizedUpdates.motherId) {
+      normalizedUpdates.motherId = resolveMemberRelationReference(normalizedUpdates.motherId, existingPoolForUpdate, { selfMember: selfRefCtx, roleHint: "mother" });
+    }
+    if (Object.prototype.hasOwnProperty.call(normalizedUpdates, "spouseId") && normalizedUpdates.spouseId) {
+      normalizedUpdates.spouseId = resolveMemberRelationReference(normalizedUpdates.spouseId, existingPoolForUpdate, { selfMember: selfRefCtx, roleHint: "spouse" });
     }
 
     // Preserve existing clanMemberNumber if incoming is blank or placeholder
@@ -1573,6 +2377,9 @@ export const dbEngine = {
 
     currentList.forEach((m) => registerMemberInMaps(m));
 
+    const explicitSpouseChanges = new Map<string, { prevNorm: string; nextRaw: string }>();
+    const explicitSiblingChanges = new Map<string, { prevNorms: Set<string> }>();
+
     for (const raw of incomingList) {
       const rawId = String(raw.id || raw.recordId || "").trim();
       const normRawId = normalizeCanonicalIdKey(rawId);
@@ -1737,6 +2544,14 @@ export const dbEngine = {
           "_rawHadBlankId",
         ]);
 
+        const prevSpouseRawBefore = String(existing.spouseId || "").trim();
+        const prevSpouseNormBefore = prevSpouseRawBefore ? normalizeCanonicalIdKey(prevSpouseRawBefore) : "";
+        const prevSibsNormBefore = new Set<string>(
+          (Array.isArray(existing.siblingIds) ? existing.siblingIds : [])
+            .map((v: any) => normalizeCanonicalIdKey(String(v || "").trim()))
+            .filter(Boolean)
+        );
+
         Object.keys(raw).forEach((k) => {
           if (metaKeys.has(k) || k.startsWith("_")) return;
           const incomingVal = raw[k];
@@ -1748,11 +2563,9 @@ export const dbEngine = {
               ? Array.from(new Set((existing as any)[k].map((v: any) => String(v || "").trim()).filter(Boolean))).sort()
               : [];
             if (JSON.stringify(cleanIncoming) !== JSON.stringify(existingArr)) {
-              // On autosync, only overwrite siblingIds if sheet actually specifies them or existing was empty
-              if (cleanIncoming.length > 0 || !isAutoSyncCall) {
-                (existing as any)[k] = cleanIncoming;
-                isChanged = true;
-              }
+              // Allow Google Sheets autosync to both update AND clear siblingIds when edited/cleared on Sheet
+              (existing as any)[k] = cleanIncoming;
+              isChanged = true;
             }
             return;
           }
@@ -1802,6 +2615,43 @@ export const dbEngine = {
             isChanged = true;
           }
         });
+
+        // Strip legacy relation alias properties whenever canonical relation keys are synced so old names/IDs never resurrect
+        const clearLegacyAliases = (keys: string[]) => {
+          keys.forEach((ak) => {
+            if (ak in (existing as any)) {
+              delete (existing as any)[ak];
+              isChanged = true;
+            }
+          });
+        };
+        if ("fatherId" in raw) clearLegacyAliases(["father", "fatherName", "Father Profile"]);
+        if ("motherId" in raw) clearLegacyAliases(["mother", "motherName", "Mother Profile"]);
+        if ("spouseId" in raw) clearLegacyAliases(["spouse", "spouseName", "Spouse Profile"]);
+        if ("siblingIds" in raw) clearLegacyAliases(["siblings", "siblingNames", "Sibling Profiles"]);
+
+        if (existing.id) {
+          const eNorm = normalizeCanonicalIdKey(existing.id);
+          if (eNorm && "spouseId" in raw) {
+            const nextSpRaw = String(existing.spouseId || "").trim();
+            const nextSpNorm = nextSpRaw ? normalizeCanonicalIdKey(nextSpRaw) : "";
+            if (prevSpouseNormBefore !== nextSpNorm) {
+              explicitSpouseChanges.set(eNorm, { prevNorm: prevSpouseNormBefore, nextRaw: nextSpRaw });
+            }
+          }
+          if (eNorm && "siblingIds" in raw) {
+            const nextSibsArr = Array.isArray(existing.siblingIds)
+              ? existing.siblingIds.map((v: any) => String(v || "").trim()).filter(Boolean)
+              : [];
+            const nextSibsNormSet = new Set(nextSibsArr.map((v: string) => normalizeCanonicalIdKey(v)).filter(Boolean));
+            const anySibDiff = prevSibsNormBefore.size !== nextSibsNormSet.size ||
+              Array.from(prevSibsNormBefore).some((s) => !nextSibsNormSet.has(s));
+            if (anySibDiff) {
+              explicitSiblingChanges.set(eNorm, { prevNorms: prevSibsNormBefore });
+            }
+          }
+        }
+
         if (isChanged) {
           // Keep legacy display aliases aligned with canonical fields
           (existing as any).employer = String(existing.organization ?? "");
@@ -1866,7 +2716,109 @@ export const dbEngine = {
       }
     }
 
-    const finalList = Array.from(map.values());
+    // Resolve any name/clanMemberNumber/bracketed references in fatherId, motherId, spouseId, and siblingIds across the full merged clan list
+    const preResolvedList = Array.from(map.values());
+    const resolvedFinalList = resolveRelationReferencesInPool(preResolvedList, {
+      onResolvedMutation: (mutatedRec) => {
+        const alreadyCounted = Boolean(mutatedRec.id && mutatedMembersMap.has(mutatedRec.id));
+        mutatedRec.version = (Number(mutatedRec.version) || 1) + 1;
+        mutatedRec.updatedAt = new Date().toISOString();
+        mutatedRec.lastModifiedBy = userEmail;
+        if (mutatedRec.id) mutatedMembersMap.set(mutatedRec.id, mutatedRec);
+        if (!alreadyCounted) updated++;
+      },
+    });
+    // Unlink removed/changed spouse and sibling reciprocals, then symmetrize active Sheet spouse links cleanly
+    const resolvedByNormId = new Map<string, ClanMemberRecord>();
+    resolvedFinalList.forEach((m) => {
+      if (!m || m.deleted || m.active === false) return;
+      const mk = normalizeCanonicalIdKey(m.id || m.recordId || "");
+      if (mk) resolvedByNormId.set(mk, m);
+    });
+
+    const reciprocalUnlinkedMap = new Map<string, ClanMemberRecord>();
+    const unlinkedSpousePairs = new Set<string>();
+
+    explicitSpouseChanges.forEach((info, aNorm) => {
+      const aRec = resolvedByNormId.get(aNorm);
+      const nextSpNorm = aRec && aRec.spouseId ? normalizeCanonicalIdKey(aRec.spouseId) : "";
+      if (info.prevNorm && info.prevNorm !== nextSpNorm) {
+        unlinkedSpousePairs.add(`${aNorm}|${info.prevNorm}`);
+        unlinkedSpousePairs.add(`${info.prevNorm}|${aNorm}`);
+        const oldSpRec = resolvedByNormId.get(info.prevNorm);
+        const oldSpChange = explicitSpouseChanges.get(info.prevNorm);
+        const oldSpNewlyLinkedA = Boolean(
+          oldSpChange && oldSpRec && normalizeCanonicalIdKey(oldSpRec.spouseId || "") === aNorm && oldSpChange.prevNorm !== aNorm
+        );
+        if (oldSpRec && oldSpRec.id && !oldSpNewlyLinkedA && normalizeCanonicalIdKey(oldSpRec.spouseId || "") === aNorm) {
+          oldSpRec.spouseId = "";
+          delete (oldSpRec as any).spouse;
+          delete (oldSpRec as any).spouseName;
+          delete (oldSpRec as any)["Spouse Profile"];
+          oldSpRec.version = (Number(oldSpRec.version) || 1) + 1;
+          oldSpRec.updatedAt = new Date().toISOString();
+          oldSpRec.lastModifiedBy = userEmail;
+          mutatedMembersMap.set(oldSpRec.id, oldSpRec);
+          reciprocalUnlinkedMap.set(oldSpRec.id, oldSpRec);
+          updated++;
+        }
+      }
+    });
+
+    explicitSiblingChanges.forEach((info, aNorm) => {
+      const aRec = resolvedByNormId.get(aNorm);
+      const currentSibNorms = new Set<string>(
+        (Array.isArray(aRec?.siblingIds) ? aRec!.siblingIds : [])
+          .map((s: any) => normalizeCanonicalIdKey(String(s || "").trim()))
+          .filter(Boolean)
+      );
+      info.prevNorms.forEach((prevSibNorm) => {
+        if (!prevSibNorm || currentSibNorms.has(prevSibNorm)) return;
+        const oldSibRec = resolvedByNormId.get(prevSibNorm);
+        if (!oldSibRec || !oldSibRec.id || !Array.isArray(oldSibRec.siblingIds)) return;
+        const oldSibChange = explicitSiblingChanges.get(prevSibNorm);
+        const oldSibNewlyAddedA = Boolean(
+          oldSibChange &&
+          !oldSibChange.prevNorms.has(aNorm) &&
+          oldSibRec.siblingIds.some((s: any) => normalizeCanonicalIdKey(String(s || "").trim()) === aNorm)
+        );
+        if (oldSibNewlyAddedA) return;
+        const filtered = oldSibRec.siblingIds.filter(
+          (s: any) => normalizeCanonicalIdKey(String(s || "").trim()) !== aNorm
+        );
+        if (filtered.length !== oldSibRec.siblingIds.length) {
+          oldSibRec.siblingIds = filtered;
+          delete (oldSibRec as any).siblings;
+          delete (oldSibRec as any).siblingNames;
+          delete (oldSibRec as any)["Sibling Profiles"];
+          oldSibRec.version = (Number(oldSibRec.version) || 1) + 1;
+          oldSibRec.updatedAt = new Date().toISOString();
+          oldSibRec.lastModifiedBy = userEmail;
+          mutatedMembersMap.set(oldSibRec.id, oldSibRec);
+          reciprocalUnlinkedMap.set(oldSibRec.id, oldSibRec);
+          updated++;
+        }
+      });
+    });
+
+    resolvedFinalList.forEach((m) => {
+      if (!m || m.deleted || m.active === false || !m.spouseId || !m.id) return;
+      const mNorm = normalizeCanonicalIdKey(m.id);
+      const spNorm = normalizeCanonicalIdKey(m.spouseId);
+      if (!mNorm || !spNorm || unlinkedSpousePairs.has(`${mNorm}|${spNorm}`)) return;
+      const spRec = resolvedByNormId.get(spNorm);
+      if (spRec && spRec.id && spRec.id !== m.id && !spRec.spouseId) {
+        if (explicitSpouseChanges.has(spNorm)) return;
+        spRec.spouseId = m.id;
+        spRec.version = (Number(spRec.version) || 1) + 1;
+        spRec.updatedAt = new Date().toISOString();
+        spRec.lastModifiedBy = userEmail;
+        mutatedMembersMap.set(spRec.id, spRec);
+        updated++;
+      }
+    });
+    const reciprocalUnlinkedMembers = Array.from(reciprocalUnlinkedMap.values());
+    const finalList = resolvedFinalList;
     writeJsonFile(membersJsonPath, finalList);
     syncClanDataFiles(finalList);
 
@@ -1895,7 +2847,7 @@ export const dbEngine = {
       }
     }
 
-    return { added, updated, members: finalList, mutatedMembers: mutatedList };
+    return { added, updated, members: finalList, mutatedMembers: mutatedList, reciprocalUnlinkedMembers };
   },
 
   // Lossless catch-up reconciliation into Cloud Firestore when Firestore is re-enabled after being paused
@@ -1915,8 +2867,8 @@ export const dbEngine = {
       const targetUpsertIds = new Set(modeState.pendingFirestoreMemberIds);
       const targetDeleteIds = new Set(modeState.pendingFirestoreDeletedIds);
 
-      // If specific dirty IDs were tracked while paused, push those; if pending flag is set without IDs, push recently updated records
-      const membersToPush = targetUpsertIds.size > 0
+      // Prioritize most recently updated Sheet/local members first so fresh edits reach Firestore immediately
+      const membersToPush = (targetUpsertIds.size > 0
         ? activeMembers.filter((m: any) => targetUpsertIds.has(String(m.id || m.recordId || "")))
         : (modeState.pendingReconcileToFirestore && modeState.lastFirestoreDisabledAt
             ? activeMembers.filter((m: any) => {
@@ -1924,17 +2876,31 @@ export const dbEngine = {
                 const offTs = Date.parse(modeState.lastFirestoreDisabledAt || "");
                 return !offTs || ts >= offTs - 60000;
               })
-            : []);
+            : [])
+      ).sort((a: any, b: any) => parseRecordTimestampMs(b) - parseRecordTimestampMs(a));
+
+      // Also drop any pending upsert IDs that no longer exist as active members
+      const activeIdSet = new Set(activeMembers.map((m: any) => String(m.id || m.recordId || "").trim()).filter(Boolean));
+      const staleMissingUpsertIds = Array.from(targetUpsertIds).filter((id) => !activeIdSet.has(id));
 
       let failedUpserts = 0;
       let failedDeletes = 0;
+      const succeededUpsertIds: string[] = [...staleMissingUpsertIds];
+      const succeededDeleteIds: string[] = [];
 
       for (const m of membersToPush) {
         const mId = String(m.id || m.recordId || "").trim();
         if (!mId) continue;
         try {
-          await fsRestSetDoc(FS_PROJECT_ID, FS_DATABASE_ID, "members", mId, sanitizeForFirestore(m), idToken, true);
+          const payload = sanitizeForFirestore({
+            ...m,
+            updatedAt: new Date().toISOString(),
+            lastModifiedBy: m.lastModifiedBy || "server_autosync",
+            updatedBy: "server_autosync",
+          });
+          await fsRestSetDoc(FS_PROJECT_ID, FS_DATABASE_ID, "members", mId, payload, idToken, true);
           upserted++;
+          succeededUpsertIds.push(mId);
         } catch (upErr: any) {
           failedUpserts++;
           handleServerFirestoreError(upErr, "reconcileActiveMembersToFirestore:upsert");
@@ -1948,12 +2914,17 @@ export const dbEngine = {
           try {
             await fsRestDeleteDoc(FS_PROJECT_ID, FS_DATABASE_ID, "members", delId, idToken);
             deleted++;
+            succeededDeleteIds.push(delId);
           } catch (delErr: any) {
             failedDeletes++;
             handleServerFirestoreError(delErr, "reconcileActiveMembersToFirestore:delete");
             if (serverFirestoreQuotaExhausted) break;
           }
         }
+      }
+
+      if (succeededUpsertIds.length > 0 || succeededDeleteIds.length > 0) {
+        removePendingReconcileIds("firestore", succeededUpsertIds, succeededDeleteIds);
       }
 
       if ((upserted > 0 || deleted > 0) && !serverFirestoreQuotaExhausted) {

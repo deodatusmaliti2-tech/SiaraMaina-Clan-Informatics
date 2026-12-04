@@ -339,9 +339,405 @@
     readAllMembers: async function(spreadsheetId) {
       var id = spreadsheetId || this.getConnectedSheetId();
 
+      function normIdKey(val) {
+        return String(val || "").trim().replace(/\s+/g, "-").toLowerCase();
+      }
+      function normRelText(val) {
+        return String(val || "")
+          .normalize("NFD")
+          .replace(/[\u0300-\u036f]/g, "")
+          .replace(/[.,;:'"`]+/g, " ")
+          .trim()
+          .replace(/\s+/g, " ")
+          .toLowerCase();
+      }
+      function stripTitlePrefix(val) {
+        return String(val || "")
+          .trim()
+          .replace(/^(?:mzee|dr|prof|rev|fr|sr|eng|hon|chief|mr|mrs|ms|miss|mama|baba)\.?\s+/i, "")
+          .replace(/\s+/g, " ")
+          .trim();
+      }
+      function parseSiblingListRaw(rawVal) {
+        var list = [];
+        if (Array.isArray(rawVal)) {
+          list = rawVal;
+        } else if (typeof rawVal === "string") {
+          var trimmed = rawVal.trim();
+          if (trimmed) {
+            if (trimmed.charAt(0) === "[") {
+              try {
+                var parsed = JSON.parse(trimmed);
+                list = Array.isArray(parsed) ? parsed : trimmed.split(/[;,\r\n]+/);
+              } catch (e) {
+                list = trimmed.split(/[;,\r\n]+/);
+              }
+            } else {
+              list = trimmed.split(/[;,\r\n]+/);
+            }
+          }
+        }
+        var seen = {};
+        var out = [];
+        for (var i = 0; i < list.length; i++) {
+          var s = String(list[i] || "").trim();
+          if (!s) continue;
+          if (!seen[s]) {
+            seen[s] = true;
+            out.push(s);
+          }
+        }
+        return out;
+      }
+
+      function resolveSheetMemberRef(rawVal, pool, selfMember, roleHint) {
+        var rawStr = String(rawVal || "").trim();
+        if (!rawStr) return "";
+        if (!Array.isArray(pool) || pool.length === 0) {
+          var bmEmpty = rawStr.match(/\[([^\]]+)\]/);
+          return bmEmpty && bmEmpty[1] ? bmEmpty[1].trim() : rawStr;
+        }
+
+        var selfId = String((selfMember && (selfMember.id || selfMember.recordId)) || "").trim();
+        var selfNorm = selfId ? normIdKey(selfId) : "";
+        function isSelf(m) {
+          if (!selfId) return false;
+          var mid = String(m.id || m.recordId || "").trim();
+          if (!mid) return false;
+          return mid === selfId || (selfNorm !== "" && normIdKey(mid) === selfNorm);
+        }
+
+        function matchByIdOrClan(token) {
+          var clean = String(token || "").trim();
+          if (!clean) return null;
+          var cleanLower = clean.toLowerCase();
+          var normClean = normIdKey(clean);
+
+          for (var i = 0; i < pool.length; i++) {
+            var m = pool[i];
+            if (!m || isSelf(m)) continue;
+            var mid = String(m.id || "").trim();
+            var mrid = String(m.recordId || "").trim();
+            if (
+              mid === clean ||
+              mrid === clean ||
+              mid.toLowerCase() === cleanLower ||
+              mrid.toLowerCase() === cleanLower ||
+              (normClean && (normIdKey(mid) === normClean || normIdKey(mrid) === normClean))
+            ) {
+              return mid || mrid;
+            }
+          }
+
+          var clanKeys = {};
+          clanKeys[cleanLower] = true;
+          clanKeys[cleanLower.replace(/[-\s]+/g, " ")] = true;
+          clanKeys[cleanLower.replace(/[-\s]+/g, "-")] = true;
+          clanKeys[cleanLower.replace(/[-\s]+/g, "")] = true;
+          if (/^\d{1,6}$/.test(clean)) {
+            var padded = clean;
+            while (padded.length < 6) padded = "0" + padded;
+            clanKeys["clan " + padded] = true;
+            clanKeys["clan-" + padded] = true;
+            clanKeys["clan" + padded] = true;
+            clanKeys[padded] = true;
+          } else {
+            var cm = cleanLower.match(/^clan[\s\-_]*0*(\d{1,6})$/i);
+            if (cm) {
+              var cp = cm[1];
+              while (cp.length < 6) cp = "0" + cp;
+              clanKeys["clan " + cp] = true;
+              clanKeys["clan-" + cp] = true;
+              clanKeys["clan" + cp] = true;
+            }
+          }
+
+          for (var j = 0; j < pool.length; j++) {
+            var m2 = pool[j];
+            if (!m2 || isSelf(m2)) continue;
+            var cnum = String(m2.clanMemberNumber || "").trim().toLowerCase();
+            if (!cnum) continue;
+            if (
+              clanKeys[cnum] ||
+              clanKeys[cnum.replace(/[-\s]+/g, " ")] ||
+              clanKeys[cnum.replace(/[-\s]+/g, "")]
+            ) {
+              return String(m2.id || m2.recordId).trim();
+            }
+          }
+          return null;
+        }
+
+        var candidateText = rawStr;
+        var bracketMatch = rawStr.match(/\[([^\]]+)\]/);
+        if (bracketMatch && bracketMatch[1]) {
+          var inside = bracketMatch[1].trim();
+          var matchedInside = matchByIdOrClan(inside);
+          if (matchedInside) return matchedInside;
+          var prefix = rawStr.slice(0, rawStr.indexOf("[")).trim();
+          candidateText = prefix || inside;
+        } else {
+          var parenMatch = rawStr.match(/\(([^)]+)\)\s*$/);
+          if (parenMatch && parenMatch[1]) {
+            var insideParen = parenMatch[1].trim();
+            var matchedParen = matchByIdOrClan(insideParen);
+            if (matchedParen) return matchedParen;
+            var prefixParen = rawStr.slice(0, rawStr.lastIndexOf("(")).trim();
+            if (prefixParen) candidateText = prefixParen;
+          }
+        }
+
+        var direct = matchByIdOrClan(candidateText) || (candidateText !== rawStr ? matchByIdOrClan(rawStr) : null);
+        if (direct) return direct;
+
+        function pickFromCandidates(cands) {
+          var filtered = [];
+          for (var i = 0; i < cands.length; i++) {
+            if (!isSelf(cands[i])) filtered.push(cands[i]);
+          }
+          if (filtered.length === 0) return null;
+          if (filtered.length === 1) return String(filtered[0].id || filtered[0].recordId).trim();
+
+          var narrowed = filtered;
+          var role = String(roleHint || "").toLowerCase().trim();
+          var selfSex = String((selfMember && selfMember.sex) || "").toLowerCase().trim();
+          if (role === "father") {
+            var males = narrowed.filter(function(x) { return String(x.sex || "").toLowerCase().trim() === "male"; });
+            if (males.length === 1) return String(males[0].id || males[0].recordId).trim();
+            if (males.length > 0 && males.length < narrowed.length) narrowed = males;
+          } else if (role === "mother") {
+            var females = narrowed.filter(function(x) { return String(x.sex || "").toLowerCase().trim() === "female"; });
+            if (females.length === 1) return String(females[0].id || females[0].recordId).trim();
+            if (females.length > 0 && females.length < narrowed.length) narrowed = females;
+          } else if (role === "spouse" && (selfSex === "male" || selfSex === "female")) {
+            var targetSex = selfSex === "male" ? "female" : "male";
+            var opp = narrowed.filter(function(x) { return String(x.sex || "").toLowerCase().trim() === targetSex; });
+            if (opp.length === 1) return String(opp[0].id || opp[0].recordId).trim();
+            if (opp.length > 0 && opp.length < narrowed.length) narrowed = opp;
+          }
+
+          var selfLn = normRelText(selfMember && selfMember.lastName);
+          if ((role === "father" || role === "sibling") && selfLn) {
+            var sameLast = narrowed.filter(function(x) { return normRelText(x.lastName) === selfLn; });
+            if (sameLast.length === 1) return String(sameLast[0].id || sameLast[0].recordId).trim();
+          }
+          return null;
+        }
+
+        function tryNameMatch(qRaw) {
+          var q = normRelText(qRaw);
+          if (!q) return null;
+          var nonSelf = [];
+          for (var i = 0; i < pool.length; i++) {
+            var m = pool[i];
+            if (m && !m.deleted && m.active !== false && !isSelf(m)) nonSelf.push(m);
+          }
+
+          var tierA = nonSelf.filter(function(m) {
+            var fn = normRelText(m.firstName);
+            var mn = normRelText(m.middleName);
+            var ln = normRelText(m.lastName);
+            var full3 = [fn, mn, ln].filter(Boolean).join(" ");
+            var alt = normRelText(m.fullName);
+            return (full3 && full3 === q) || (alt && alt === q);
+          });
+          var rA = pickFromCandidates(tierA);
+          if (rA) return rA;
+          if (tierA.length > 1) return null;
+
+          var tierB = nonSelf.filter(function(m) {
+            var fn = normRelText(m.firstName);
+            var mn = normRelText(m.middleName);
+            var ln = normRelText(m.lastName);
+            var fl = fn && ln ? fn + " " + ln : "";
+            var fm = fn && mn ? fn + " " + mn : "";
+            return (fl && fl === q) || (fm && fm === q);
+          });
+          var rB = pickFromCandidates(tierB);
+          if (rB) return rB;
+          if (tierB.length > 1) return null;
+
+          var tierC = nonSelf.filter(function(m) {
+            var mn = normRelText(m.middleName);
+            var ln = normRelText(m.lastName);
+            return mn && ln && (mn + " " + ln) === q;
+          });
+          var rC = pickFromCandidates(tierC);
+          if (rC) return rC;
+          if (tierC.length > 1) return null;
+
+          var tierD = nonSelf.filter(function(m) {
+            var fn = normRelText(m.firstName);
+            return fn && fn === q;
+          });
+          var rD = pickFromCandidates(tierD);
+          if (rD) return rD;
+          if (tierD.length > 1) return null;
+
+          var tierE = nonSelf.filter(function(m) {
+            var mn = normRelText(m.middleName);
+            var ln = normRelText(m.lastName);
+            return (mn && mn === q) || (ln && ln === q);
+          });
+          var rE = pickFromCandidates(tierE);
+          if (rE) return rE;
+          if (tierE.length > 1) return null;
+
+          var qTokens = q.split(/\s+/).filter(Boolean);
+          if (qTokens.length === 3) {
+            var tierMidInit = nonSelf.filter(function(m) {
+              var fn = normRelText(m.firstName);
+              var mn = normRelText(m.middleName);
+              var ln = normRelText(m.lastName);
+              return Boolean(
+                fn && mn && ln &&
+                fn === qTokens[0] &&
+                (mn === qTokens[1] || (qTokens[1].length === 1 && mn.indexOf(qTokens[1]) === 0)) &&
+                ln === qTokens[2]
+              );
+            });
+            var rMid = pickFromCandidates(tierMidInit);
+            if (rMid) return rMid;
+            if (tierMidInit.length > 1) return null;
+          }
+          if (qTokens.length >= 2) {
+            var tierF = nonSelf.filter(function(m) {
+              var nameTokens = [m.firstName, m.middleName, m.lastName, m.fullName]
+                .map(function(p) { return normRelText(p); })
+                .filter(Boolean)
+                .join(" ")
+                .split(/\s+/)
+                .filter(Boolean);
+              if (nameTokens.length === 0) return false;
+              return qTokens.every(function(qt) {
+                return nameTokens.some(function(nt) {
+                  return nt === qt || (qt.length === 1 && nt.indexOf(qt) === 0);
+                });
+              });
+            });
+            if (tierF.length > 1) {
+              var fnLnMatched = tierF.filter(function(m) {
+                var flTokens = [m.firstName, m.lastName]
+                  .map(function(p) { return normRelText(p); })
+                  .filter(Boolean)
+                  .join(" ")
+                  .split(/\s+/)
+                  .filter(Boolean);
+                return flTokens.length >= 2 && qTokens.every(function(qt) {
+                  return flTokens.some(function(nt) { return nt === qt; });
+                });
+              });
+              if (fnLnMatched.length > 0 && fnLnMatched.length < tierF.length) {
+                var rFnLn = pickFromCandidates(fnLnMatched);
+                if (rFnLn) return rFnLn;
+                if (fnLnMatched.length > 1) return null;
+              }
+            }
+            var rF = pickFromCandidates(tierF);
+            if (rF) return rF;
+          }
+          return null;
+        }
+
+        var nameHit = tryNameMatch(candidateText);
+        if (nameHit) return nameHit;
+        var stripped = stripTitlePrefix(candidateText);
+        if (stripped && stripped.toLowerCase() !== candidateText.toLowerCase()) {
+          var strippedHit = tryNameMatch(stripped);
+          if (strippedHit) return strippedHit;
+        }
+        if (bracketMatch && bracketMatch[1]) return bracketMatch[1].trim();
+        return rawStr;
+      }
+
+      function resolveBatchSheetRelations(parsedList) {
+        if (!Array.isArray(parsedList) || parsedList.length === 0) return parsedList;
+        var poolMap = {};
+        var pool = [];
+        for (var i = 0; i < parsedList.length; i++) {
+          var pm = parsedList[i];
+          if (!pm) continue;
+          var pk = normIdKey(pm.id || pm.recordId || "");
+          if (pk) poolMap[pk] = true;
+          pool.push(pm);
+        }
+        if (typeof window !== "undefined" && Array.isArray(window.records)) {
+          for (var j = 0; j < window.records.length; j++) {
+            var wm = window.records[j];
+            if (!wm || wm.deleted || wm.active === false) continue;
+            var wk = normIdKey(wm.id || wm.recordId || "");
+            if (wk && !poolMap[wk]) {
+              poolMap[wk] = true;
+              pool.push(wm);
+            }
+          }
+        }
+        for (var k = 0; k < parsedList.length; k++) {
+          var rec = parsedList[k];
+          if (!rec) continue;
+          var selfId = String(rec.id || rec.recordId || "").trim();
+          var selfNorm = selfId ? normIdKey(selfId) : "";
+          if (rec.fatherId) {
+            var rf = resolveSheetMemberRef(rec.fatherId, pool, rec, "father");
+            if (rf && rf !== selfId && (!selfNorm || normIdKey(rf) !== selfNorm)) rec.fatherId = rf;
+          }
+          if (rec.motherId) {
+            var rm = resolveSheetMemberRef(rec.motherId, pool, rec, "mother");
+            if (rm && rm !== selfId && (!selfNorm || normIdKey(rm) !== selfNorm)) rec.motherId = rm;
+          }
+          if (rec.spouseId) {
+            var rsp = resolveSheetMemberRef(rec.spouseId, pool, rec, "spouse");
+            if (rsp && rsp !== selfId && (!selfNorm || normIdKey(rsp) !== selfNorm)) rec.spouseId = rsp;
+          }
+          if (Array.isArray(rec.siblingIds) && rec.siblingIds.length > 0) {
+            var nextSibs = [];
+            var seenSib = {};
+            for (var s = 0; s < rec.siblingIds.length; s++) {
+              var rs = resolveSheetMemberRef(rec.siblingIds[s], pool, rec, "sibling");
+              if (!rs || rs === selfId || (selfNorm && normIdKey(rs) === selfNorm)) continue;
+              if (!seenSib[rs]) {
+                seenSib[rs] = true;
+                nextSibs.push(rs);
+              }
+            }
+            rec.siblingIds = nextSibs;
+          }
+        }
+        return parsedList;
+      }
+
+      function fnv1a32HexSheet(str, seed) {
+        var h = seed >>> 0;
+        for (var i = 0; i < str.length; i++) {
+          h ^= str.charCodeAt(i);
+          h = Math.imul(h, 0x01000193) >>> 0;
+        }
+        return ("00000000" + (h >>> 0).toString(16)).slice(-8);
+      }
+
+      function computeDeterministicSheetRowId(fields) {
+        var cleanClan = String(fields.clanMemberNumber || "").trim();
+        if (cleanClan) {
+          var safeClan = cleanClan.replace(/[^a-zA-Z0-9_\-]+/g, "-").replace(/^-+|-+$/g, "");
+          if (safeClan) return "rec-clan-" + safeClan;
+        }
+        var sig = [
+          String(fields.firstName || "").trim().replace(/\s+/g, " ").toLowerCase(),
+          String(fields.middleName || "").trim().replace(/\s+/g, " ").toLowerCase(),
+          String(fields.lastName || "").trim().replace(/\s+/g, " ").toLowerCase(),
+          String(fields.fatherRaw || "").trim().replace(/\s+/g, " ").toLowerCase(),
+          String(fields.motherRaw || "").trim().replace(/\s+/g, " ").toLowerCase(),
+          String(fields.spouseRaw || "").trim().replace(/\s+/g, " ").toLowerCase(),
+          String(fields.dob || "").trim().toLowerCase(),
+          String(fields.email || "").trim().toLowerCase()
+        ].join("|");
+        return "rec-sh-" + fnv1a32HexSheet(sig, 0x811c9dc5) + fnv1a32HexSheet(sig, 0x9e3779b9);
+      }
+
       function normalizeSheetRow(raw, index) {
         if (!raw) return null;
         var fn = String(raw["First Name"] || raw.firstName || raw["Given Name"] || raw.fname || "").trim();
+        var mn = String(raw["Middle Name"] || raw.middleName || raw["Other Names"] || "").trim();
         var ln = String(raw["Last Name"] || raw.lastName || raw["Surname"] || raw["Family Name"] || raw.lname || "").trim();
         var cNum = String(raw["Clan Member Number"] || raw.clanMemberNumber || raw["Member Number"] || raw["Reg No"] || "").trim();
         var em = String(raw["Email Address"] || raw.email || raw["E-mail"] || raw["Mail"] || "").trim();
@@ -352,27 +748,42 @@
         if (!mId && !fn && !ln && !cNum && !em && !ph) return null;
 
         var isDec = String(raw["Life Status"] || raw.deceased || raw.status || "").toLowerCase() === "deceased" || raw.deceased === true || raw.deceased === "TRUE";
-        var resolvedId = mId || (cNum ? "rec-clan-" + cNum : ("rec_" + (fn || "member") + "_" + (ln || "single") + "_" + (index || Date.now())).toLowerCase().replace(/[^a-z0-9_]/g, "_"));
+        var fRaw = String(raw["Father Profile"] || raw.fatherId || raw.father || raw["Father"] || raw["Father Name"] || raw.fatherName || "").trim();
+        var mRaw = String(raw["Mother Profile"] || raw.motherId || raw.mother || raw["Mother"] || raw["Mother Name"] || raw.motherName || "").trim();
+        var spRaw = String(raw["Spouse Profile"] || raw.spouseId || raw.spouse || raw["Spouse"] || raw["Spouse Name"] || raw.spouseName || "").trim();
+        var dobRaw = String(raw["Date of Birth"] || raw.dob || raw["Birth Date"] || "").trim();
+        var resolvedId = mId || computeDeterministicSheetRowId({
+          clanMemberNumber: cNum,
+          firstName: fn,
+          middleName: mn,
+          lastName: ln,
+          fatherRaw: fRaw,
+          motherRaw: mRaw,
+          spouseRaw: spRaw,
+          dob: dobRaw,
+          email: em
+        });
 
         return {
           id: resolvedId,
           recordId: resolvedId,
           clanMemberNumber: cNum,
           firstName: fn,
-          middleName: String(raw["Middle Name"] || raw.middleName || raw["Other Names"] || "").trim(),
+          middleName: mn,
           lastName: ln,
           sex: String(raw["Sex"] || raw.sex || raw["Gender"] || "Not Recorded").trim(),
           branchType: String(raw["Family Clan"] || raw.branchType || raw["Branch"] || raw["Clan Branch"] || "heritage").trim().toLowerCase(),
           honorific: String(raw["Title / Honorific"] || raw.honorific || raw["Title"] || "").trim(),
-          dob: String(raw["Date of Birth"] || raw.dob || raw["Birth Date"] || "").trim(),
+          dob: dobRaw,
           birthPeriod: String(raw["Historical Age"] || raw.birthPeriod || "").trim(),
           placeOfBirth: String(raw["Place of Birth"] || raw.placeOfBirth || "").trim(),
           deceased: isDec,
           dod: String(raw["Date of Death"] || raw.dod || "").trim(),
           deathAge: String(raw["Age at Death"] || raw.deathAge || "").trim(),
-          fatherId: (function(v) { var m = String(v || "").match(/\[([^\]]+)\]/); return m ? m[1].trim() : String(v || "").trim(); })(raw["Father Profile"] || raw.fatherId || raw.father),
-          motherId: (function(v) { var m = String(v || "").match(/\[([^\]]+)\]/); return m ? m[1].trim() : String(v || "").trim(); })(raw["Mother Profile"] || raw.motherId || raw.mother),
-          spouseId: (function(v) { var m = String(v || "").match(/\[([^\]]+)\]/); return m ? m[1].trim() : String(v || "").trim(); })(raw["Spouse Profile"] || raw.spouseId || raw.spouse),
+          fatherId: fRaw,
+          motherId: mRaw,
+          spouseId: spRaw,
+          siblingIds: parseSiblingListRaw(raw["Sibling Profiles"] || raw.siblingIds || raw.siblings || raw["Siblings"] || raw["Sibling Names"] || raw.siblingNames),
           maritalStatus: String(raw["Marital Status"] || raw.maritalStatus || "").trim(),
           education: String(raw["Education Level"] || raw.education || "").trim(),
           course: String(raw["Course / Area of Study"] || raw.course || "").trim(),
@@ -393,7 +804,10 @@
       var webAppUrl = (id && id.includes('script.google.com')) ? id : this.getWebAppUrl();
       if (webAppUrl) {
         try {
-          var resp = await fetch(webAppUrl);
+          var readUrl = webAppUrl.indexOf("action=") === -1
+            ? (webAppUrl + (webAppUrl.indexOf("?") === -1 ? "?" : "&") + "action=read")
+            : webAppUrl;
+          var resp = await fetch(readUrl);
           if (resp.ok) {
             var raw = await resp.json();
             var list = Array.isArray(raw) ? raw : (raw.members || raw.data || []);
@@ -404,7 +818,7 @@
                 if (normalized) membersFromWebApp.push(normalized);
               }
               if (membersFromWebApp.length > 0) {
-                return membersFromWebApp;
+                return resolveBatchSheetRelations(membersFromWebApp);
               }
             }
           }
@@ -447,19 +861,15 @@
 
             var normalizedRec = normalizeSheetRow(rec, r);
             if (normalizedRec) {
-              if (rec.siblingIds) {
-                try {
-                  if (typeof rec.siblingIds === 'string' && rec.siblingIds.startsWith('[')) {
-                    normalizedRec.siblingIds = JSON.parse(rec.siblingIds);
-                  }
-                } catch (e) {}
+              if (rec.siblingIds && (!normalizedRec.siblingIds || normalizedRec.siblingIds.length === 0)) {
+                normalizedRec.siblingIds = parseSiblingListRaw(rec.siblingIds);
               }
               memberRecords.push(normalizedRec);
             }
           }
 
           if (memberRecords.length > 0) {
-            return memberRecords;
+            return resolveBatchSheetRelations(memberRecords);
           }
         } catch (apiErr) {
           console.warn('Authenticated Sheets API read notice:', apiErr && apiErr.message);
@@ -496,7 +906,7 @@
               }
             }
             if (publicRecords.length > 0) {
-              return publicRecords;
+              return resolveBatchSheetRelations(publicRecords);
             }
           }
         }

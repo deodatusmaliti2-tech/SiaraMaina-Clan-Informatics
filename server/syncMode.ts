@@ -434,3 +434,28 @@ export function clearPendingReconcile(target: "firestore" | "sheets") {
   }
   persistState();
 }
+
+export function removePendingReconcileIds(
+  target: "firestore" | "sheets",
+  upsertedIds: string[] = [],
+  deletedIds: string[] = []
+) {
+  const upSet = new Set(upsertedIds.map((s) => String(s || "").trim()).filter(Boolean));
+  const delSet = new Set(deletedIds.map((s) => String(s || "").trim()).filter(Boolean));
+  if (upSet.size === 0 && delSet.size === 0) return;
+
+  if (target === "firestore") {
+    state.pendingFirestoreMemberIds = state.pendingFirestoreMemberIds.filter((id) => !upSet.has(String(id || "").trim()));
+    state.pendingFirestoreDeletedIds = state.pendingFirestoreDeletedIds.filter((id) => !delSet.has(String(id || "").trim()));
+    if (state.pendingFirestoreMemberIds.length === 0 && state.pendingFirestoreDeletedIds.length === 0) {
+      state.pendingReconcileToFirestore = false;
+    }
+  } else {
+    state.pendingSheetMemberIds = state.pendingSheetMemberIds.filter((id) => !upSet.has(String(id || "").trim()));
+    state.pendingSheetDeletedIds = state.pendingSheetDeletedIds.filter((id) => !delSet.has(String(id || "").trim()));
+    if (state.pendingSheetMemberIds.length === 0 && state.pendingSheetDeletedIds.length === 0) {
+      state.pendingReconcileToSheets = false;
+    }
+  }
+  persistState();
+}
