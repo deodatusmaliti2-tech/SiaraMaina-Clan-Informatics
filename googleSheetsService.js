@@ -52,7 +52,7 @@
     'whatsapp',
     'email',
     'location',
-    'photo',
+    'photoFile',
     'narrative',
     'updatedAt',
     'updatedBy'
@@ -385,8 +385,7 @@
           whatsapp: String(raw["WhatsApp"] || raw.whatsapp || "").trim(),
           email: em,
           location: String(raw["Current Location"] || raw.location || raw["Address"] || "").trim(),
-          narrative: String(raw["Historical Location"] || raw.narrative || raw["Notes"] || "").trim(),
-          photo: String(raw["Photo"] || raw["Photo URL"] || raw["Image"] || raw.photo || raw.photoUrl || raw.photoFile || raw.image || "").trim()
+          narrative: String(raw["Historical Location"] || raw.narrative || raw["Notes"] || "").trim()
         };
       }
 
@@ -528,17 +527,12 @@
         for (var c = 0; c < CLAN_SHEET_HEADERS.length; c++) {
           var key = CLAN_SHEET_HEADERS[c];
           var val = rec[key];
-          if (key === 'photo') {
-            val = rec.photo || rec.storedPhoto || rec.photoFile || rec.photoUrl || '';
-          }
 
           if (key === 'id') {
-            var rawVal = String(rec['Member ID'] || rec['MemberID'] || rec['Record ID'] || rec.id || rec.recordId || val || '').trim();
+            var rawVal = String(val || '').trim();
             var isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(rawVal) || (rawVal.includes('-') && rawVal.length > 20);
             if (isUuid || !rawVal) {
               val = rec.clanMemberNumber || rec.clan_member_number || (rec.firstName ? (String(rec.firstName).toLowerCase() + (rec.lastName ? '_' + String(rec.lastName).toLowerCase() : '')) : 'member');
-            } else {
-              val = rawVal;
             }
           }
 
@@ -840,6 +834,9 @@
 
     // 13. Sync Sheet Edits to App Instantly (Zero Duplicates & Change-Triggered Only)
     syncSheetToApp: async function() {
+      if (typeof window !== 'undefined' && typeof window.isSheetsAutoSyncPaused === 'function' && window.isSheetsAutoSyncPaused()) {
+        return { success: true, skipped: true, reason: "paused" };
+      }
       var sheetId = this.getConnectedSheetId();
       if (!sheetId) return null;
       try {
@@ -879,9 +876,15 @@
 
     startAutoSync: function(intervalMs) {
       if (this._autoSyncTimer) return;
-      var syncInterval = intervalMs || 300000; // 5 minutes default
+      // On Express-hosted origins, the backend server is the single Google Sheets sync hub
+      if (typeof window !== 'undefined' && window.location && window.location.hostname && !window.location.hostname.includes('github.io')) {
+        return;
+      }
+      var syncInterval = Math.max(180000, intervalMs || 300000); // Minimum 3 minutes
       var self = this;
       this._autoSyncTimer = setInterval(function() {
+        if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+        if (typeof window !== 'undefined' && typeof window.isSheetsAutoSyncPaused === 'function' && window.isSheetsAutoSyncPaused()) return;
         if (self.getConnectedSheetId()) {
           self.syncSheetToApp();
         }

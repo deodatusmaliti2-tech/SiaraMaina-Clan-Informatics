@@ -511,7 +511,7 @@ apiRouter.get("/auth/me", async (req: Request, res: Response) => {
     if (!user) {
       return res.status(401).json({ success: false, error: "Not authenticated" });
     }
-    res.json({ success: true, user });
+    res.json({ success: true, user, token: createSessionToken(user) });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
   }
@@ -1463,7 +1463,7 @@ apiRouter.delete("/recycle-bin/:id/permanent", requireEditorOrAdmin, async (req:
   }
 });
 
-// 7. Activity & Audit Logs Endpoint (Admin Only)
+// 7. Activity, Audit Logs & Diagnostics Collection Endpoints (Admin Only)
 apiRouter.get(["/db/audit-logs", "/audit-logs"], requireAdmin, async (req: Request, res: Response) => {
   try {
     const logs = await dbEngine.getAuditLogs(100);
@@ -1478,9 +1478,76 @@ apiRouter.get(["/db/audit-logs", "/audit-logs"], requireAdmin, async (req: Reque
   }
 });
 
+apiRouter.get("/db/supabase-audit-logs", requireAdmin, async (req: Request, res: Response) => {
+  try {
+    const rawLogs = await dbEngine.getAuditLogs(50);
+    const normalized = (Array.isArray(rawLogs) ? rawLogs : []).map((l: any) => ({
+      id: l.id || `log-${Date.now()}`,
+      eventType: l.eventType || l.type || "LOG",
+      summary: l.summary || l.action || `${l.eventType || "EVENT"} ${l.targetId ? `(${l.targetId})` : ""}`.trim(),
+      actorEmail: l.actorEmail || l.email || l.author || "system",
+      email: l.email || l.actorEmail || "system",
+      targetId: l.targetId || "",
+      timestamp: l.timestamp || l.createdAt || new Date().toISOString(),
+      createdAt: l.createdAt || l.timestamp || new Date().toISOString(),
+      ipAddress: l.ipAddress || "127.0.0.1",
+      userAgent: l.userAgent || "",
+    }));
+    res.json({
+      success: true,
+      source: "Firestore & Local Security Audit Ledger",
+      count: normalized.length,
+      data: normalized,
+      logs: normalized,
+    });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+apiRouter.get("/db/collections/:col", requireAdmin, async (req: Request, res: Response) => {
+  try {
+    const col = String(req.params.col || "").toLowerCase().trim();
+    if (col === "records" || col === "members") {
+      const records = await dbEngine.getMembers(false);
+      return res.json({ success: true, collection: col, count: records.length, data: records });
+    }
+    if (col === "users") {
+      const rawUsers = await dbEngine.getUsers();
+      const safeUsers = (Array.isArray(rawUsers) ? rawUsers : []).map((u: any) => {
+        const clean = { ...u };
+        delete clean.passwordHash;
+        delete clean.salt;
+        return clean;
+      });
+      return res.json({ success: true, collection: col, count: safeUsers.length, data: safeUsers });
+    }
+    if (col === "contacts") {
+      const contacts = typeof (dbEngine as any).getContacts === "function" ? await (dbEngine as any).getContacts() : [];
+      return res.json({ success: true, collection: col, count: contacts.length, data: contacts });
+    }
+    if (col === "audit_logs" || col === "audit") {
+      const logs = await dbEngine.getAuditLogs(100);
+      return res.json({ success: true, collection: col, count: logs.length, data: logs });
+    }
+    if (col === "github_logs") {
+      const logs = readGitHubLogs();
+      return res.json({ success: true, collection: col, count: logs.length, data: logs });
+    }
+    if (col === "payments") {
+      return res.json({ success: true, collection: col, count: 0, data: [] });
+    }
+    res.status(404).json({ success: false, error: `Unknown collection: ${col}` });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
 // 8. GitHub Synchronization Endpoints (Connected Repository Authority)
 const CONNECTED_GITHUB_REPO = "deodatusmaliti2-tech/SiaraMaina-Clan-Informatics";
 const GITHUB_TOKEN_STORE_PATH = path.resolve(process.cwd(), "server/data/github_token.json");
+const GITHUB_LOGS_PATH = path.resolve(process.cwd(), "data/github_logs.json");
+const SYNC_LOGS_MIRROR_PATH = path.resolve(process.cwd(), "siara-maina-sync-logs.json");
 
 function loadStoredGitHubToken(): string {
   try {
@@ -1504,6 +1571,169 @@ function saveStoredGitHubToken(token: string) {
 
 if (!process.env.GITHUB_TOKEN) {
   process.env.GITHUB_TOKEN = loadStoredGitHubToken();
+}
+
+function readGitHubLogs(): any[] {
+  try {
+    if (fs.existsSync(GITHUB_LOGS_PATH)) {
+      const parsed = JSON.parse(fs.readFileSync(GITHUB_LOGS_PATH, "utf-8"));
+      if (Array.isArray(parsed)) return parsed;
+    }
+  } catch {}
+  return [];
+}
+
+function writeGitHubLogsAndMirror(logs: any[]) {
+  try {
+    const trimmed = Array.isArray(logs) ? logs.slice(0, 200) : [];
+    const dir = path.dirname(GITHUB_LOGS_PATH);
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(GITHUB_LOGS_PATH, JSON.stringify(trimmed, null, 2), "utf-8");
+
+    let existingMirror: any = {};
+    if (fs.existsSync(SYNC_LOGS_MIRROR_PATH)) {
+      try {
+        existingMirror = JSON.parse(fs.readFileSync(SYNC_LOGS_MIRROR_PATH, "utf-8")) || {};
+      } catch {}
+    }
+    const mirrorPayload = {
+      project: "SiaraMaina Clan Informatics - Audit & Sync Logs",
+      exportedAt: new Date().toISOString(),
+      githubLogs: trimmed,
+      syncLogs: Array.isArray(existingMirror.syncLogs) ? existingMirror.syncLogs.slice(0, 200) : [],
+    };
+    fs.writeFileSync(SYNC_LOGS_MIRROR_PATH, JSON.stringify(mirrorPayload, null, 2), "utf-8");
+  } catch (e) {
+    console.warn("[GitHub Logs] Persist warning:", e);
+  }
+}
+
+function appendGitHubLog(entry: Record<string, any>) {
+  const existing = readGitHubLogs();
+  const normalized = {
+    id: entry.id || `gh-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    timestamp: entry.timestamp || new Date().toISOString(),
+    action: String(entry.action || "SYNC").toUpperCase(),
+    status: String(entry.status || "SUCCESS").toUpperCase(),
+    commitSha: entry.commitSha || null,
+    repo: entry.repo || process.env.GITHUB_REPO || CONNECTED_GITHUB_REPO,
+    branch: entry.branch || "main",
+    recordsCount: typeof entry.recordsCount === "number" ? entry.recordsCount : null,
+    rateLimit: entry.rateLimit || null,
+    httpStatus: entry.httpStatus || 200,
+    message: String(entry.message || ""),
+    error: entry.error || null,
+    author: entry.author || "Deodatus Maliti",
+  };
+  const deduped = existing.filter((l: any) => l && l.id !== normalized.id);
+  writeGitHubLogsAndMirror([normalized, ...deduped]);
+  return normalized;
+}
+
+function sanitizeTokenFromText(str: string, token?: string): string {
+  let out = String(str || "");
+  if (token && token.length > 4) {
+    out = out.split(token).join("[REDACTED_TOKEN]");
+  }
+  return out.replace(/https:\/\/([^:@/\s]+:)?[^@/\s]+@github\.com/gi, "https://[REDACTED]@github.com");
+}
+
+function sanitizeHtmlForGitHubClone(html: string): string {
+  const datasetRegex = /<script id="authoritativeClanDataset" type="application\/json">[\s\S]*?<\/script>/;
+  if (datasetRegex.test(html)) {
+    return html.replace(datasetRegex, `<script id="authoritativeClanDataset" type="application/json">\n[]\n  </script>`);
+  }
+  return html;
+}
+
+function isBinaryPushFile(filePath: string): boolean {
+  return /\.(png|jpg|jpeg|gif|webp|ico|woff2?|ttf|eot|otf|pdf|zip|gz|tar|mp3|wav|ogg|mp4)$/i.test(filePath);
+}
+
+function stripSensitiveUserFields(rawContent: string): string {
+  try {
+    const parsed = JSON.parse(rawContent);
+    const cleanArr = (arr: any[]) => arr.map((u: any) => {
+      if (!u || typeof u !== "object") return u;
+      const copy = { ...u };
+      delete copy.passwordHash;
+      delete copy.salt;
+      return copy;
+    });
+    if (Array.isArray(parsed)) {
+      return JSON.stringify(cleanArr(parsed), null, 2);
+    }
+    if (parsed && Array.isArray(parsed.users)) {
+      parsed.users = cleanArr(parsed.users);
+      parsed.count = parsed.users.length;
+      return JSON.stringify(parsed, null, 2);
+    }
+  } catch {}
+  return rawContent;
+}
+
+function syncPublicRuntimeAssetsToRoot() {
+  const rootDir = path.resolve(process.cwd());
+  const publicDir = path.resolve(rootDir, "public");
+  if (!fs.existsSync(publicDir)) return;
+  const assetNames = [
+    "manifest.json",
+    "icon.svg",
+    "apple-touch-icon.png",
+    "pwa-192x192.png",
+    "pwa-512x512.png",
+    "pwa-maskable-512x512.png",
+    "siaramaina-logo.png",
+    "branchStructure.js",
+    "appEnhancements.js",
+    "googleSheetsService.js",
+    "family-tree-styles.js",
+    "tree-views.js",
+    "three.min.js",
+    "diagnostic.html",
+  ];
+  for (const name of assetNames) {
+    const src = path.resolve(publicDir, name);
+    const dest = path.resolve(rootDir, name);
+    if (!fs.existsSync(src)) continue;
+    try {
+      const srcBuf = fs.readFileSync(src);
+      let shouldCopy = !fs.existsSync(dest);
+      if (!shouldCopy) {
+        const destBuf = fs.readFileSync(dest);
+        if (!srcBuf.equals(destBuf)) shouldCopy = true;
+      }
+      if (shouldCopy) {
+        fs.writeFileSync(dest, srcBuf);
+      }
+    } catch (e) {
+      console.warn(`[syncPublicRuntimeAssetsToRoot] Failed syncing ${name}:`, e);
+    }
+  }
+}
+
+function writeCleanUserFilesForRepo(usersList: any[], exportedBy: string) {
+  const rootDir = path.resolve(process.cwd());
+  const cleanUsers = dbEngine.deduplicateUsersList(Array.isArray(usersList) ? usersList : []);
+  const nowIso = new Date().toISOString();
+  const wrappedUsers = {
+    project: "SiaraMaina Clan Informatics - User Management & Roles",
+    exportedAt: nowIso,
+    count: cleanUsers.length,
+    lastPublishedBy: exportedBy || "Deodatus Maliti",
+    users: cleanUsers,
+  };
+  const targets = [
+    { path: path.resolve(rootDir, "siara-maina-users.json"), content: JSON.stringify(wrappedUsers, null, 2) },
+    { path: path.resolve(rootDir, "siara-maina-clan-users.json"), content: JSON.stringify(cleanUsers, null, 2) },
+    { path: path.resolve(rootDir, "data/users.json"), content: JSON.stringify(cleanUsers, null, 2) },
+    { path: path.resolve(rootDir, "server/data/users.json"), content: JSON.stringify(cleanUsers, null, 2) },
+  ];
+  for (const t of targets) {
+    if (!fs.existsSync(path.dirname(t.path))) fs.mkdirSync(path.dirname(t.path), { recursive: true });
+    fs.writeFileSync(t.path, t.content, "utf-8");
+  }
+  return cleanUsers;
 }
 
 apiRouter.get(["/github/token", "/github/info"], requireAdmin, (req: Request, res: Response) => {
@@ -1538,14 +1768,122 @@ apiRouter.post("/github/token", requireAdmin, (req: Request, res: Response) => {
   });
 });
 
+apiRouter.get("/github/logs", requireAdmin, (_req: Request, res: Response) => {
+  const logs = readGitHubLogs();
+  res.json({ success: true, count: logs.length, logs });
+});
 
+apiRouter.post("/github/logs", requireAdmin, (req: Request, res: Response) => {
+  const body = req.body || {};
+  const adminUser = (req as any).user;
+  const saved = appendGitHubLog({
+    ...body,
+    author: body.author || (adminUser && (adminUser.displayName || adminUser.email)) || "Admin",
+  });
+  res.json({ success: true, log: saved });
+});
+
+apiRouter.delete("/github/logs", requireAdmin, (_req: Request, res: Response) => {
+  writeGitHubLogsAndMirror([]);
+  res.json({ success: true, count: 0, message: "GitHub synchronization logs cleared." });
+});
+
+apiRouter.get("/github/commits", requireAdmin, async (req: Request, res: Response) => {
+  const repo = typeof req.query.repo === "string" && req.query.repo.trim()
+    ? req.query.repo.trim()
+    : (process.env.GITHUB_REPO || CONNECTED_GITHUB_REPO);
+  const headerToken = req.headers["x-github-token"];
+  const passedToken = Array.isArray(headerToken) ? headerToken[0] : headerToken;
+  const token = (typeof passedToken === "string" && passedToken.trim())
+    ? passedToken.trim()
+    : (process.env.GITHUB_TOKEN || loadStoredGitHubToken() || "");
+  const limit = Math.min(60, Math.max(5, parseInt(String(req.query.limit || "30"), 10) || 30));
+
+  const ghHeaders: Record<string, string> = {
+    "Accept": "application/vnd.github+json",
+    "User-Agent": "SiaraMaina-Clan-Informatics-App",
+  };
+  if (token) {
+    ghHeaders["Authorization"] = `Bearer ${token}`;
+  }
+
+  let branches: string[] = ["main"];
+  const commitsMap = new Map<string, any>();
+
+  try {
+    const bRes = await fetch(`https://api.github.com/repos/${repo}/branches?per_page=10`, { headers: ghHeaders });
+    if (bRes.ok) {
+      const bList = await bRes.json();
+      if (Array.isArray(bList) && bList.length > 0) {
+        branches = bList.map((b: any) => b.name).filter(Boolean);
+      }
+    }
+
+    for (const branchName of branches.slice(0, 4)) {
+      const cRes = await fetch(
+        `https://api.github.com/repos/${repo}/commits?sha=${encodeURIComponent(branchName)}&per_page=${limit}`,
+        { headers: ghHeaders }
+      );
+      if (!cRes.ok) continue;
+      const cList = await cRes.json();
+      if (Array.isArray(cList)) {
+        for (const item of cList) {
+          if (!item || !item.sha) continue;
+          if (!commitsMap.has(item.sha)) {
+            const parents = Array.isArray(item.parents) ? item.parents.map((p: any) => p.sha).filter(Boolean) : [];
+            commitsMap.set(item.sha, {
+              sha: item.sha,
+              shortSha: item.sha.slice(0, 7),
+              message: item.commit?.message || "Commit",
+              author: item.commit?.author?.name || item.author?.login || "Admin",
+              date: item.commit?.author?.date || item.commit?.committer?.date || new Date().toISOString(),
+              branch: branchName,
+              isMerge: parents.length > 1,
+              parents,
+              htmlUrl: item.html_url || `https://github.com/${repo}/commit/${item.sha}`,
+            });
+          }
+        }
+      }
+    }
+  } catch (err: any) {
+    console.warn("[/api/github/commits] GitHub API fallback note:", err?.message);
+  }
+
+  let commits = Array.from(commitsMap.values());
+  if (commits.length === 0) {
+    const localLogs = readGitHubLogs().filter((l: any) => l && l.commitSha && l.commitSha !== "ok");
+    commits = localLogs.slice(0, limit).map((l: any, idx: number) => ({
+      sha: l.commitSha,
+      shortSha: String(l.commitSha).slice(0, 7),
+      message: l.message || "Synchronized clan application & dataset",
+      author: l.author || "Admin",
+      date: l.timestamp || new Date().toISOString(),
+      branch: l.branch || "main",
+      isMerge: false,
+      parents: idx + 1 < localLogs.length ? [localLogs[idx + 1].commitSha] : [],
+      recordsCount: l.recordsCount,
+      htmlUrl: `https://github.com/${repo}/commit/${l.commitSha}`,
+    }));
+  }
+
+  commits.sort((a, b) => new Date(b.date || 0).getTime() - new Date(a.date || 0).getTime());
+  res.json({ success: true, repo, branches, count: commits.length, commits: commits.slice(0, limit) });
+});
 
 function getAllAppFilesForPush(dir = process.cwd(), base = ""): Array<{ path: string; fullPath: string }> {
   const result: Array<{ path: string; fullPath: string }> = [];
   try {
     const entries = fs.readdirSync(dir, { withFileTypes: true });
-    const ignoredDirs = new Set(["node_modules", "dist", ".git", ".wrangler", ".aistudio", "backups", "tmp"]);
-    const ignoredFiles = new Set(["server/data/github_token.json"]);
+    const ignoredDirs = new Set([
+      "node_modules", "dist", ".git", ".wrangler", ".aistudio",
+      "backups", "tmp", ".vscode", ".idea"
+    ]);
+    const ignoredFiles = new Set([
+      "server/data/github_token.json",
+      "untitled.tsx",
+      ".DS_Store",
+    ]);
 
     for (const entry of entries) {
       const fullPath = path.join(dir, entry.name);
@@ -1555,12 +1893,18 @@ function getAllAppFilesForPush(dir = process.cwd(), base = ""): Array<{ path: st
         if (ignoredDirs.has(entry.name)) continue;
         result.push(...getAllAppFilesForPush(fullPath, relPath));
       } else {
+        const lowerName = entry.name.toLowerCase();
+        const isEnvSecret = (lowerName === ".env" || lowerName.startsWith(".env.")) && lowerName !== ".env.example";
         if (
+          isEnvSecret ||
+          lowerName.endsWith(".key") ||
+          lowerName.endsWith(".pem") ||
           entry.name.startsWith("temp_") ||
           entry.name.startsWith("fetched_") ||
           entry.name.endsWith(".checksum") ||
           entry.name.endsWith(".tar.gz") ||
-          ignoredFiles.has(relPath)
+          ignoredFiles.has(relPath) ||
+          ignoredFiles.has(entry.name)
         ) {
           continue;
         }
@@ -1573,7 +1917,63 @@ function getAllAppFilesForPush(dir = process.cwd(), base = ""): Array<{ path: st
   return result;
 }
 
-async function pushGitTreeViaAPI(repo: string, token: string, commitMsg: string, filesList: Array<{ path: string; fullPath: string }>) {
+apiRouter.get("/github/project-bundle", requireAdmin, async (_req: Request, res: Response) => {
+  try {
+    syncPublicRuntimeAssetsToRoot();
+    const allFiles = getAllAppFilesForPush();
+    const bundled: Array<{ path: string; encoding: "utf-8" | "base64"; content: string; size: number }> = [];
+
+    for (const f of allFiles) {
+      try {
+        const stat = fs.statSync(f.fullPath);
+        if (!stat.isFile() || stat.size > 5 * 1024 * 1024) continue;
+        const relNorm = f.path.replace(/\\/g, "/");
+        if (isBinaryPushFile(relNorm)) {
+          const b64 = fs.readFileSync(f.fullPath).toString("base64");
+          bundled.push({ path: relNorm, encoding: "base64", content: b64, size: stat.size });
+        } else {
+          let txt = fs.readFileSync(f.fullPath, "utf-8");
+          if (relNorm === "index.html" || relNorm === "SiaraMainaInformatics.html") {
+            txt = sanitizeHtmlForGitHubClone(txt);
+          } else if (/users\.json$/i.test(relNorm)) {
+            txt = stripSensitiveUserFields(txt);
+          }
+          bundled.push({ path: relNorm, encoding: "utf-8", content: txt, size: Buffer.byteLength(txt, "utf-8") });
+        }
+      } catch {}
+    }
+
+    res.json({ success: true, count: bundled.length, files: bundled });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+function parseGitHubRateLimitHeaders(res: globalThis.Response | null) {
+  if (!res || !res.headers) return null;
+  const limit = res.headers.get("x-ratelimit-limit");
+  const remaining = res.headers.get("x-ratelimit-remaining");
+  const reset = res.headers.get("x-ratelimit-reset");
+  const used = res.headers.get("x-ratelimit-used");
+  if (!limit && !remaining) return null;
+  const resetTs = reset ? parseInt(reset, 10) : null;
+  return {
+    limit: limit ? parseInt(limit, 10) : null,
+    remaining: remaining ? parseInt(remaining, 10) : null,
+    resetTimestamp: resetTs,
+    resetTime: resetTs ? new Date(resetTs * 1000).toLocaleTimeString() : null,
+    used: used ? parseInt(used, 10) : null,
+    resource: res.headers.get("x-ratelimit-resource") || "core",
+  };
+}
+
+async function pushGitTreeViaAPI(
+  repo: string,
+  token: string,
+  commitMsg: string,
+  filesList: Array<{ path: string; fullPath: string }>,
+  targetBranch = "main"
+) {
   const apiBase = `https://api.github.com/repos/${repo}`;
   const headers: Record<string, string> = {
     "Authorization": `Bearer ${token}`,
@@ -1582,39 +1982,73 @@ async function pushGitTreeViaAPI(repo: string, token: string, commitMsg: string,
     "User-Agent": "SiaraMaina-Clan-Informatics-App"
   };
 
-  // 1. Get latest commit SHA on main
+  let lastRateLimit: any = null;
+  // 1. Get latest commit SHA and base tree on target branch
   let parentCommitSha: string | null = null;
   let baseTreeSha: string | null = null;
   try {
-    const refRes = await fetch(`${apiBase}/git/ref/heads/main`, { headers });
+    const refRes = await fetch(`${apiBase}/git/ref/heads/${encodeURIComponent(targetBranch)}`, { headers });
+    lastRateLimit = parseGitHubRateLimitHeaders(refRes) || lastRateLimit;
     if (refRes.ok) {
       const refData: any = await refRes.json();
       parentCommitSha = refData?.object?.sha || null;
       if (parentCommitSha) {
         const commitRes = await fetch(`${apiBase}/git/commits/${parentCommitSha}`, { headers });
+        lastRateLimit = parseGitHubRateLimitHeaders(commitRes) || lastRateLimit;
         if (commitRes.ok) {
           const cData: any = await commitRes.json();
           baseTreeSha = cData?.tree?.sha || null;
         }
       }
     }
-  } catch (e) {}
+  } catch {}
 
-  // 2. Prepare tree entries for all application files and configurations
-  const treeEntries: Array<{ path: string; mode: string; type: string; content?: string }> = [];
+  // 2. Prepare tree entries (upload binaries & large files as base64 blobs so PNG/ICO/binary assets never corrupt)
+  const treeEntries: Array<{ path: string; mode: string; type: string; content?: string; sha?: string }> = [];
   for (const f of filesList) {
     try {
       const stats = fs.statSync(f.fullPath);
-      // Skip files larger than 5MB to respect GitHub API payload limits
-      if (stats.size > 5 * 1024 * 1024) continue;
-      const content = fs.readFileSync(f.fullPath, "utf-8");
-      treeEntries.push({
-        path: f.path,
-        mode: "100644",
-        type: "blob",
-        content: content
-      });
-    } catch {}
+      if (!stats.isFile() || stats.size > 5 * 1024 * 1024) continue;
+      const relNorm = f.path.replace(/\\/g, "/");
+
+      if (isBinaryPushFile(relNorm) || stats.size > 512 * 1024) {
+        const b64 = fs.readFileSync(f.fullPath).toString("base64");
+        const blobRes = await fetch(`${apiBase}/git/blobs`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ content: b64, encoding: "base64" }),
+        });
+        lastRateLimit = parseGitHubRateLimitHeaders(blobRes) || lastRateLimit;
+        if (!blobRes.ok) {
+          const errText = await blobRes.text();
+          throw new Error(`Blob upload failed for ${relNorm}: ${blobRes.status} - ${errText}`);
+        }
+        const blobJson: any = await blobRes.json();
+        treeEntries.push({
+          path: relNorm,
+          mode: "100644",
+          type: "blob",
+          sha: blobJson.sha,
+        });
+      } else {
+        let content = fs.readFileSync(f.fullPath, "utf-8");
+        if (relNorm === "index.html" || relNorm === "SiaraMainaInformatics.html") {
+          content = sanitizeHtmlForGitHubClone(content);
+        } else if (/users\.json$/i.test(relNorm)) {
+          content = stripSensitiveUserFields(content);
+        }
+        treeEntries.push({
+          path: relNorm,
+          mode: "100644",
+          type: "blob",
+          content,
+        });
+      }
+    } catch (fileErr: any) {
+      if (String(fileErr?.message || "").includes("Blob upload failed")) {
+        throw fileErr;
+      }
+    }
   }
 
   // 3. Create Tree containing all files
@@ -1627,6 +2061,7 @@ async function pushGitTreeViaAPI(repo: string, token: string, commitMsg: string,
     headers,
     body: JSON.stringify(treePayload)
   });
+  lastRateLimit = parseGitHubRateLimitHeaders(treeRes) || lastRateLimit;
   if (!treeRes.ok) {
     const errText = await treeRes.text();
     throw new Error(`GitHub Git Tree creation failed: ${treeRes.status} - ${errText}`);
@@ -1634,7 +2069,7 @@ async function pushGitTreeViaAPI(repo: string, token: string, commitMsg: string,
   const treeData: any = await treeRes.json();
   const newTreeSha = treeData.sha;
 
-  // 4. Create Commit
+  // 4. Create Commit preserving branch history
   const commitPayload: any = {
     message: commitMsg,
     tree: newTreeSha
@@ -1647,6 +2082,7 @@ async function pushGitTreeViaAPI(repo: string, token: string, commitMsg: string,
     headers,
     body: JSON.stringify(commitPayload)
   });
+  lastRateLimit = parseGitHubRateLimitHeaders(commitRes) || lastRateLimit;
   if (!commitRes.ok) {
     const errText = await commitRes.text();
     throw new Error(`GitHub Git Commit creation failed: ${commitRes.status} - ${errText}`);
@@ -1655,17 +2091,18 @@ async function pushGitTreeViaAPI(repo: string, token: string, commitMsg: string,
   const newCommitSha = commitData.sha;
 
   // 5. Update branch reference
-  const updateRefRes = await fetch(`${apiBase}/git/refs/heads/main`, {
+  const updateRefRes = await fetch(`${apiBase}/git/refs/heads/${encodeURIComponent(targetBranch)}`, {
     method: "PATCH",
     headers,
     body: JSON.stringify({ sha: newCommitSha, force: true })
   });
+  lastRateLimit = parseGitHubRateLimitHeaders(updateRefRes) || lastRateLimit;
   if (!updateRefRes.ok) {
     if (updateRefRes.status === 404 || updateRefRes.status === 422) {
       await fetch(`${apiBase}/git/refs`, {
         method: "POST",
         headers,
-        body: JSON.stringify({ ref: "refs/heads/main", sha: newCommitSha })
+        body: JSON.stringify({ ref: `refs/heads/${targetBranch}`, sha: newCommitSha })
       });
     }
   }
@@ -1673,7 +2110,8 @@ async function pushGitTreeViaAPI(repo: string, token: string, commitMsg: string,
   return {
     commitSha: newCommitSha,
     totalFilesPushed: treeEntries.length,
-    treeSha: newTreeSha
+    treeSha: newTreeSha,
+    rateLimit: lastRateLimit,
   };
 }
 
@@ -1720,54 +2158,86 @@ async function pushFileToGitHubAPI(filePath: string, content: string, message: s
 
 apiRouter.post("/github/push", requireAdmin, async (req: Request, res: Response) => {
   try {
-    const { message, files, token: bodyToken, repo: bodyRepo } = req.body || {};
+    const { message, files, token: bodyToken, repo: bodyRepo, settings: bodySettings, users: bodyUsers } = req.body || {};
+    const adminUser = (req as any).user;
+    const actorName = (adminUser && (adminUser.displayName || adminUser.email)) || "Deodatus Maliti";
     const repo = (bodyRepo && typeof bodyRepo === "string" && bodyRepo.trim()) ? bodyRepo.trim() : (process.env.GITHUB_REPO || CONNECTED_GITHUB_REPO);
-    
-    // Extract and prioritize token passed from client modal
-    const rawToken = (typeof bodyToken === "string" && bodyToken.trim()) ? bodyToken.trim() : (process.env.GITHUB_TOKEN || "");
+    const rootDir = path.resolve(process.cwd());
+
+    const rawToken = (typeof bodyToken === "string" && bodyToken.trim()) ? bodyToken.trim() : (process.env.GITHUB_TOKEN || loadStoredGitHubToken() || "");
     const token = rawToken.trim();
     if (token) {
       process.env.GITHUB_TOKEN = token;
       saveStoredGitHubToken(token);
     }
 
-    // 1. Fetch 100% of all active members and write authoritative dataset files
+    // 1. Sync authoritative clan members dataset
     const allActiveMembers = await dbEngine.getMembers(false);
-    const clanDataPath = path.resolve(process.cwd(), "siara-maina-clan-data.json");
+    const clanDataPath = path.resolve(rootDir, "siara-maina-clan-data.json");
     fs.writeFileSync(clanDataPath, JSON.stringify(allActiveMembers, null, 2), "utf-8");
 
-    const serverMembersPath = path.resolve(process.cwd(), "server/data/members.json");
+    const serverMembersPath = path.resolve(rootDir, "server/data/members.json");
     fs.writeFileSync(serverMembersPath, JSON.stringify(allActiveMembers, null, 2), "utf-8");
 
-    const rootMembersPath = path.resolve(process.cwd(), "data/members.json");
+    const rootMembersPath = path.resolve(rootDir, "data/members.json");
     if (!fs.existsSync(path.dirname(rootMembersPath))) {
       fs.mkdirSync(path.dirname(rootMembersPath), { recursive: true });
     }
     fs.writeFileSync(rootMembersPath, JSON.stringify(allActiveMembers, null, 2), "utf-8");
 
-    // Ensure application HTML stays clean (without hardcoded clan members) for GitHub Pages deployment using siara-maina-clan-data.json
-    const indexHtmlPath = path.resolve(process.cwd(), "index.html");
-    const siaraHtmlPath = path.resolve(process.cwd(), "SiaraMainaInformatics.html");
+    // 2. Sync authoritative user directory (merge DB + optional client non-empty users without leaking hashes)
+    const dbUsers = await dbEngine.getUsers();
+    const combinedUsersInput = Array.isArray(bodyUsers) && bodyUsers.length > 0 ? [...dbUsers, ...bodyUsers] : dbUsers;
+    const syncedUsers = writeCleanUserFilesForRepo(combinedUsersInput, actorName);
+
+    // 3. Keep index.html & SiaraMainaInformatics.html clean without embedded records bloat
+    const indexHtmlPath = path.resolve(rootDir, "index.html");
+    const siaraHtmlPath = path.resolve(rootDir, "SiaraMainaInformatics.html");
     if (fs.existsSync(indexHtmlPath)) {
-      let indexHtmlContent = fs.readFileSync(indexHtmlPath, "utf-8");
-      const datasetRegex = /<script id="authoritativeClanDataset" type="application\/json">[\s\S]*?<\/script>/;
-      if (datasetRegex.test(indexHtmlContent)) {
-        indexHtmlContent = indexHtmlContent.replace(datasetRegex, `<script id="authoritativeClanDataset" type="application/json">\n[]\n  </script>`);
-      }
-      fs.writeFileSync(indexHtmlPath, indexHtmlContent, "utf-8");
-      fs.writeFileSync(siaraHtmlPath, indexHtmlContent, "utf-8");
+      const cleanHtml = sanitizeHtmlForGitHubClone(fs.readFileSync(indexHtmlPath, "utf-8"));
+      fs.writeFileSync(indexHtmlPath, cleanHtml, "utf-8");
+      fs.writeFileSync(siaraHtmlPath, cleanHtml, "utf-8");
     }
 
-    // Sync authoritative project configuration & architectural metadata
-    const projectConfigPath = path.resolve(process.cwd(), "siara-maina-project-config.json");
+    // 4. Mirror public runtime/PWA assets to repo root for seamless GitHub Pages serving
+    syncPublicRuntimeAssetsToRoot();
+
+    // 5. Optionally update settings snapshot if provided
+    if (bodySettings && typeof bodySettings === "object") {
+      const settingsPath = path.resolve(rootDir, "siara-maina-settings.json");
+      fs.writeFileSync(settingsPath, JSON.stringify(bodySettings, null, 2), "utf-8");
+    }
+
+    // 6. Apply explicit safe custom files (reject path traversal & secret filenames)
+    const filesToUse = files && typeof files === "object" ? { ...files } : {};
+    const forbiddenWriteRelPaths = new Set(["server/data/github_token.json", ".env", ".env.local", ".env.production"]);
+    for (const [filePath, content] of Object.entries(filesToUse)) {
+      const normRel = String(filePath || "").replace(/\\/g, "/").replace(/^\/+/, "");
+      if (!normRel || normRel.includes("..") || forbiddenWriteRelPaths.has(normRel) || /\.(key|pem)$/i.test(normRel)) continue;
+      const target = path.resolve(rootDir, normRel);
+      if (!target.startsWith(rootDir + path.sep)) continue;
+      if (!fs.existsSync(path.dirname(target))) fs.mkdirSync(path.dirname(target), { recursive: true });
+      let strContent = typeof content === "string" ? content : JSON.stringify(content, null, 2);
+      if (/users\.json$/i.test(normRel)) {
+        strContent = stripSensitiveUserFields(strContent);
+      }
+      fs.writeFileSync(target, strContent, "utf-8");
+    }
+
+    // 7. Write complete project configuration snapshot (with file inventory)
+    const allFilesBeforeConfig = getAllAppFilesForPush();
+    const projectConfigPath = path.resolve(rootDir, "siara-maina-project-config.json");
     const projectConfig = {
       project: "SiaraMaina Clan Informatics",
       version: "3.0.0",
       exportedAt: new Date().toISOString(),
       repository: repo,
       recordsCount: allActiveMembers.length,
+      usersCount: syncedUsers.length,
+      treeStylesCount: 8,
       environment: "production",
-      scope: "Full Application Clone: Frontend, Backend Server, Configurations, Rules, and Datasets",
+      scope: "Full Application Clone: Frontend, Backend Server, Configurations, Rules, PWA Assets, and Datasets",
+      publishedFiles: allFilesBeforeConfig.map((f) => f.path.replace(/\\/g, "/")),
       features: {
         fullAppClone: true,
         eightTreeStyles: true,
@@ -1780,117 +2250,117 @@ apiRouter.post("/github/push", requireAdmin, async (req: Request, res: Response)
     };
     fs.writeFileSync(projectConfigPath, JSON.stringify(projectConfig, null, 2), "utf-8");
 
-    // Write any custom client files requested
-    const filesToUse = files && typeof files === "object" ? { ...files } : {};
-    for (const [filePath, content] of Object.entries(filesToUse)) {
-      if (filePath.includes("..") || filePath.startsWith("/")) continue;
-      const target = path.resolve(process.cwd(), filePath);
-      const strContent = typeof content === "string" ? content : JSON.stringify(content, null, 2);
-      fs.writeFileSync(target, strContent, "utf-8");
-    }
-
-    const defaultCommitMsg = `Full application clone: all app configurations, codebase & clan dataset (${allActiveMembers.length} records)`;
+    const defaultCommitMsg = `Full application clone: all app configurations, codebase, users (${syncedUsers.length}) & clan dataset (${allActiveMembers.length} records)`;
     const commitMsg = (message && typeof message === "string" && message.trim()) ? message.trim() : defaultCommitMsg;
 
-    // 2. Authoritative Full Application Clone via Git CLI (pushes all 131+ files, source, assets, HTML)
+    // 8. Push via GitHub REST Git Database Trees API FIRST (preserves branch history & handles binary assets cleanly)
     let apiPushSuccess = false;
     let pushErrorDetails = "";
     let commitSha = "";
     let totalTrackedFiles = 0;
+    let pushRateLimit: any = null;
 
-    // Configure safe directory and global user credentials
+    if (token) {
+      try {
+        const allFiles = getAllAppFilesForPush();
+        const treeResult = await pushGitTreeViaAPI(repo, token, commitMsg, allFiles, "main");
+        commitSha = treeResult.commitSha;
+        totalTrackedFiles = treeResult.totalFilesPushed;
+        pushRateLimit = treeResult.rateLimit || null;
+        apiPushSuccess = true;
+      } catch (treeErr: any) {
+        pushErrorDetails = sanitizeTokenFromText(treeErr?.message || "GitHub Tree API push error", token);
+        console.warn("[/api/github/push] Git Tree API note, checking fallbacks:", pushErrorDetails);
+      }
+    }
+
+    // 9. Keep local .git repo synchronized / fallback Git CLI push if API push didn't run
     try {
       execSync("git config --global --add safe.directory '*'", { stdio: "pipe" });
       execSync('git config --global user.name "deodatusmaliti2-tech"', { stdio: "pipe" });
       execSync('git config --global user.email "deodatusmaliti2@gmail.com"', { stdio: "pipe" });
-    } catch (gErr) {}
-
-    if (!fs.existsSync(path.resolve(process.cwd(), ".git"))) {
-      try {
+      if (!fs.existsSync(path.resolve(rootDir, ".git"))) {
         execSync("git init && git branch -M main", { stdio: "pipe" });
-      } catch (iErr) {}
-    }
-
-    try {
+      }
       try {
         execSync(`git remote set-url origin https://github.com/${repo}.git`, { stdio: "pipe" });
       } catch {
         execSync(`git remote add origin https://github.com/${repo}.git`, { stdio: "pipe" });
       }
-    } catch (cErr) {}
-
-    try {
       execSync("git branch -M main", { stdio: "pipe" });
       execSync("git add -A", { stdio: "pipe" });
       try {
         execSync(`git commit -m ${JSON.stringify(commitMsg)}`, { stdio: "pipe" });
-      } catch (commitErr) {
-        // Working directory already clean
-      }
-      commitSha = execSync("git rev-parse HEAD", { encoding: "utf-8" }).trim();
-      totalTrackedFiles = parseInt(execSync("git ls-files | wc -l", { encoding: "utf-8" }).trim(), 10) || 131;
+      } catch {}
 
-      if (token) {
+      if (!commitSha) {
+        commitSha = execSync("git rev-parse HEAD", { encoding: "utf-8" }).trim();
+      }
+      if (!totalTrackedFiles) {
+        totalTrackedFiles = parseInt(execSync("git ls-files | wc -l", { encoding: "utf-8" }).trim(), 10) || getAllAppFilesForPush().length;
+      }
+
+      if (!apiPushSuccess && token) {
         try {
-          const pushUrl = `https://${token}@github.com/${repo}.git`;
-          execSync(`git push ${pushUrl} main --force`, { stdio: "pipe" });
+          execSync(`git push https://x-access-token:${token}@github.com/${repo}.git main`, { stdio: "pipe" });
           apiPushSuccess = true;
-        } catch (pushCliErr: any) {
-          try {
-            const altPushUrl = `https://x-access-token:${token}@github.com/${repo}.git`;
-            execSync(`git push ${altPushUrl} main --force`, { stdio: "pipe" });
-            apiPushSuccess = true;
-          } catch (altErr: any) {
-            pushErrorDetails = altErr?.stderr?.toString() || altErr?.message || pushCliErr?.stderr?.toString() || "Git CLI push error";
-            console.warn("[/api/github/push] Git CLI push note:", pushErrorDetails);
-          }
+        } catch (gitPushErr: any) {
+          pushErrorDetails = sanitizeTokenFromText(gitPushErr?.stderr?.toString() || gitPushErr?.message || pushErrorDetails, token);
         }
       }
     } catch (gitErr: any) {
-      pushErrorDetails = gitErr?.message || "Git execution error";
-    }
-
-    // 3. Fallback: Full Application Clone via GitHub REST Git Trees API (commits ALL app files & configurations)
-    if (!apiPushSuccess && token) {
-      try {
-        console.log("[/api/github/push] Running Git Database Trees API full clone fallback...");
-        const allFiles = getAllAppFilesForPush();
-        const treeResult = await pushGitTreeViaAPI(repo, token, commitMsg, allFiles);
-        commitSha = treeResult.commitSha;
-        totalTrackedFiles = treeResult.totalFilesPushed;
-        apiPushSuccess = true;
-      } catch (treeErr: any) {
-        console.warn("[/api/github/push] Git Tree API fallback note:", treeErr?.message);
-        pushErrorDetails = treeErr?.message || pushErrorDetails;
-        
-        // Final targeted Contents API fallback for key files if trees failed
-        try {
-          const fallbackFiles: Record<string, string> = {
-            "index.html": fs.readFileSync(indexHtmlPath, "utf-8"),
-            "SiaraMainaInformatics.html": fs.readFileSync(siaraHtmlPath, "utf-8"),
-            "server.ts": fs.readFileSync(path.resolve(process.cwd(), "server.ts"), "utf-8"),
-            "package.json": fs.readFileSync(path.resolve(process.cwd(), "package.json"), "utf-8"),
-            "tsconfig.json": fs.readFileSync(path.resolve(process.cwd(), "tsconfig.json"), "utf-8"),
-            "vite.config.ts": fs.readFileSync(path.resolve(process.cwd(), "vite.config.ts"), "utf-8"),
-            "firebase-blueprint.json": fs.readFileSync(path.resolve(process.cwd(), "firebase-blueprint.json"), "utf-8"),
-            "firestore.rules": fs.readFileSync(path.resolve(process.cwd(), "firestore.rules"), "utf-8"),
-            "siara-maina-clan-data.json": JSON.stringify(allActiveMembers, null, 2),
-            "siara-maina-project-config.json": JSON.stringify(projectConfig, null, 2)
-          };
-          for (const [filePath, content] of Object.entries(fallbackFiles)) {
-            await pushFileToGitHubAPI(filePath, content, commitMsg, token, repo);
-          }
-          apiPushSuccess = true;
-          totalTrackedFiles = Object.keys(fallbackFiles).length;
-        } catch (apiErr: any) {
-          pushErrorDetails = apiErr?.message || pushErrorDetails;
-        }
+      if (!apiPushSuccess) {
+        pushErrorDetails = sanitizeTokenFromText(gitErr?.message || pushErrorDetails || "Git execution error", token);
       }
     }
 
-    const isPermissionError = !apiPushSuccess && (pushErrorDetails.includes("403") || pushErrorDetails.includes("Resource not accessible") || pushErrorDetails.includes("Permission to"));
+    // Final targeted Contents API fallback only if both Tree API and Git CLI failed without permission denial
+    const isPermErrEarly = pushErrorDetails.includes("403") || pushErrorDetails.includes("401") || pushErrorDetails.includes("Resource not accessible");
+    if (!apiPushSuccess && token && !isPermErrEarly) {
+      try {
+        const fallbackFiles: Record<string, string> = {
+          "index.html": sanitizeHtmlForGitHubClone(fs.readFileSync(indexHtmlPath, "utf-8")),
+          "SiaraMainaInformatics.html": sanitizeHtmlForGitHubClone(fs.readFileSync(siaraHtmlPath, "utf-8")),
+          "server.ts": fs.readFileSync(path.resolve(rootDir, "server.ts"), "utf-8"),
+          "package.json": fs.readFileSync(path.resolve(rootDir, "package.json"), "utf-8"),
+          "tsconfig.json": fs.readFileSync(path.resolve(rootDir, "tsconfig.json"), "utf-8"),
+          "vite.config.ts": fs.readFileSync(path.resolve(rootDir, "vite.config.ts"), "utf-8"),
+          "firebase-blueprint.json": fs.readFileSync(path.resolve(rootDir, "firebase-blueprint.json"), "utf-8"),
+          "firestore.rules": fs.readFileSync(path.resolve(rootDir, "firestore.rules"), "utf-8"),
+          "siara-maina-clan-data.json": JSON.stringify(allActiveMembers, null, 2),
+          "siara-maina-users.json": fs.readFileSync(path.resolve(rootDir, "siara-maina-users.json"), "utf-8"),
+          "siara-maina-project-config.json": JSON.stringify(projectConfig, null, 2)
+        };
+        for (const [filePath, content] of Object.entries(fallbackFiles)) {
+          await pushFileToGitHubAPI(filePath, content, commitMsg, token, repo);
+        }
+        apiPushSuccess = true;
+        totalTrackedFiles = Object.keys(fallbackFiles).length;
+      } catch (apiErr: any) {
+        pushErrorDetails = sanitizeTokenFromText(apiErr?.message || pushErrorDetails, token);
+      }
+    }
+
+    const isPermissionError = !apiPushSuccess && (
+      pushErrorDetails.includes("403") ||
+      pushErrorDetails.includes("401") ||
+      pushErrorDetails.includes("Resource not accessible") ||
+      pushErrorDetails.includes("Permission to")
+    );
 
     if (isPermissionError) {
+      appendGitHubLog({
+        action: "PUSH",
+        status: "FAILED",
+        repo,
+        branch: "main",
+        recordsCount: allActiveMembers.length,
+        rateLimit: pushRateLimit,
+        httpStatus: 403,
+        error: pushErrorDetails,
+        message: `GitHub push failed (HTTP 403): ${pushErrorDetails}`,
+        author: actorName,
+      });
       return res.status(403).json({
         success: false,
         error: "GitHub write permission denied (HTTP 403). Please verify your Personal Access Token has 'Contents: Read and write' or 'repo' permissions.",
@@ -1899,18 +2369,43 @@ apiRouter.post("/github/push", requireAdmin, async (req: Request, res: Response)
     }
 
     if (!apiPushSuccess && pushErrorDetails) {
+      appendGitHubLog({
+        action: "PUSH",
+        status: "FAILED",
+        repo,
+        branch: "main",
+        recordsCount: allActiveMembers.length,
+        rateLimit: pushRateLimit,
+        httpStatus: 500,
+        error: pushErrorDetails,
+        message: `GitHub push failed: ${pushErrorDetails}`,
+        author: actorName,
+      });
       return res.status(500).json({
         success: false,
         error: `GitHub push failed: ${pushErrorDetails}`
       });
     }
 
+    appendGitHubLog({
+      action: "PUSH",
+      status: "SUCCESS",
+      commitSha: commitSha || "ok",
+      repo,
+      branch: "main",
+      recordsCount: allActiveMembers.length,
+      rateLimit: pushRateLimit,
+      httpStatus: 200,
+      message: `Complete application clone (${totalTrackedFiles} files, ${syncedUsers.length} users, ${allActiveMembers.length} records) published to ${repo}`,
+      author: actorName,
+    });
+
     try {
       await dbEngine.addAuditLog({
         id: "log-" + Date.now(),
         eventType: "GITHUB_PUSH",
         action: `Complete application clone published to ${repo}: ${commitMsg} (${totalTrackedFiles} files)`,
-        actorEmail: "deodatusmaliti2@gmail.com",
+        actorEmail: adminUser?.email || "deodatusmaliti2@gmail.com",
         targetId: commitSha.slice(0, 7) || "local",
         timestamp: new Date().toISOString(),
       });
@@ -1921,49 +2416,158 @@ apiRouter.post("/github/push", requireAdmin, async (req: Request, res: Response)
       repo,
       branch: "main",
       commitSha: commitSha || "ok",
-      totalFilesPushed: totalTrackedFiles || 131,
-      message: `🎉 Complete application clone (${totalTrackedFiles || 131} files) with all app configurations, codebase & clan dataset (${allActiveMembers.length} records) successfully pushed to GitHub (${repo})!`,
+      totalFilesPushed: totalTrackedFiles || getAllAppFilesForPush().length,
+      recordsCount: allActiveMembers.length,
+      usersCount: syncedUsers.length,
+      rateLimit: pushRateLimit,
+      message: `🎉 Complete application clone (${totalTrackedFiles} files, ${syncedUsers.length} registered users & ${allActiveMembers.length} clan records) successfully pushed to GitHub (${repo})!`,
       timestamp: new Date().toISOString(),
     });
   } catch (err: any) {
     console.error("[GitHub Push] Error:", err);
-    res.status(500).json({ success: false, error: err.message || "Unknown error pushing to GitHub" });
+    res.status(500).json({ success: false, error: sanitizeTokenFromText(err.message || "Unknown error pushing to GitHub") });
   }
 });
 
 apiRouter.all("/github/pull", requireAdmin, async (req: Request, res: Response) => {
   try {
-    const repo = CONNECTED_GITHUB_REPO;
+    const adminUser = (req as any).user;
+    const actorName = (adminUser && (adminUser.displayName || adminUser.email)) || "Deodatus Maliti";
+    const reqRepo = (req.body?.repo || req.query?.repo || "").toString().trim();
+    const repo = reqRepo || process.env.GITHUB_REPO || CONNECTED_GITHUB_REPO;
+    const branch = ((req.body?.branch || req.query?.branch || "main") + "").trim() || "main";
+    const headerToken = req.headers["x-github-token"];
+    const passedToken = Array.isArray(headerToken) ? headerToken[0] : headerToken;
+    const token = (
+      (typeof req.body?.token === "string" && req.body.token.trim())
+        ? req.body.token.trim()
+        : (typeof passedToken === "string" && passedToken.trim() ? passedToken.trim() : (process.env.GITHUB_TOKEN || loadStoredGitHubToken() || ""))
+    );
+
     let records: any[] = [];
+    let pulledUsers: any[] = [];
+    let pulledSettings: any = null;
+    let pulledProjectConfig: any = null;
+    let commitSha: string | null = null;
+    let rateLimit: any = null;
 
-    const token = process.env.GITHUB_TOKEN || "";
-    if (token) {
+    if (fs.existsSync(path.resolve(process.cwd(), ".git"))) {
       try {
-        execSync(`git remote set-url origin https://${token}@github.com/${repo}.git`, { stdio: "pipe" });
-      } catch (cErr) {}
+        if (token) {
+          execSync(`git remote set-url origin https://x-access-token:${token}@github.com/${repo}.git`, { stdio: "pipe" });
+        }
+        execSync(`git fetch origin ${branch} && git reset --mixed origin/${branch}`, { stdio: "pipe" });
+        try {
+          execSync(`git remote set-url origin https://github.com/${repo}.git`, { stdio: "pipe" });
+        } catch {}
+        commitSha = execSync("git rev-parse HEAD", { encoding: "utf-8" }).trim();
+      } catch (gitErr: any) {
+        console.warn("[GitHub Pull] Git fetch note:", sanitizeTokenFromText(gitErr.message, token));
+      }
     }
 
-    try {
-      execSync("git fetch origin Main && git reset --mixed origin/Main", { stdio: "pipe" });
-    } catch (gitErr: any) {
-      console.warn("[GitHub Pull] Git fetch note:", gitErr.message);
-    }
+    const fetchRemoteJson = async (relPath: string) => {
+      const ghHeaders: Record<string, string> = {
+        "Accept": "application/vnd.github+json",
+        "User-Agent": "SiaraMaina-Clan-Informatics-App",
+      };
+      if (token) ghHeaders["Authorization"] = `Bearer ${token}`;
 
-    const dataPath = path.resolve(process.cwd(), "siara-maina-clan-data.json");
-    if (fs.existsSync(dataPath)) {
+      const apiUrl = `https://api.github.com/repos/${repo}/contents/${relPath}?ref=${encodeURIComponent(branch)}`;
       try {
-        const raw = fs.readFileSync(dataPath, "utf-8");
-        records = JSON.parse(raw);
+        const r = await fetch(apiUrl, { headers: ghHeaders });
+        rateLimit = parseGitHubRateLimitHeaders(r) || rateLimit;
+        if (r.ok) {
+          const j: any = await r.json();
+          if (j && j.sha && !commitSha) commitSha = j.sha;
+          if (j && typeof j.content === "string") {
+            const raw = Buffer.from(j.content.replace(/\s+/g, ""), "base64").toString("utf-8");
+            return JSON.parse(raw);
+          }
+        }
+      } catch {}
+
+      try {
+        const rawUrl = `https://raw.githubusercontent.com/${repo}/${encodeURIComponent(branch)}/${relPath}?t=${Date.now()}`;
+        const rr = await fetch(rawUrl);
+        if (rr.ok) {
+          return await rr.json();
+        }
+      } catch {}
+      return null;
+    };
+
+    const [remoteData, remoteUsersRaw, remoteSettings, remoteConfig] = await Promise.all([
+      fetchRemoteJson("siara-maina-clan-data.json"),
+      fetchRemoteJson("siara-maina-users.json"),
+      fetchRemoteJson("siara-maina-settings.json"),
+      fetchRemoteJson("siara-maina-project-config.json"),
+    ]);
+
+    if (Array.isArray(remoteData)) records = remoteData;
+    if (Array.isArray(remoteUsersRaw)) pulledUsers = remoteUsersRaw;
+    else if (remoteUsersRaw && Array.isArray(remoteUsersRaw.users)) pulledUsers = remoteUsersRaw.users;
+    if (remoteSettings && typeof remoteSettings === "object") pulledSettings = remoteSettings;
+    if (remoteConfig && typeof remoteConfig === "object") pulledProjectConfig = remoteConfig;
+
+    // Fallback to local checked-out files if remote API unreachable
+    if (records.length === 0) {
+      const dataPath = path.resolve(process.cwd(), "siara-maina-clan-data.json");
+      if (fs.existsSync(dataPath)) {
+        try { records = JSON.parse(fs.readFileSync(dataPath, "utf-8")) || []; } catch {}
+      }
+    }
+    if (pulledUsers.length === 0) {
+      const usersFile = path.resolve(process.cwd(), "siara-maina-users.json");
+      if (fs.existsSync(usersFile)) {
+        try {
+          const parsed = JSON.parse(fs.readFileSync(usersFile, "utf-8"));
+          pulledUsers = Array.isArray(parsed) ? parsed : (Array.isArray(parsed?.users) ? parsed.users : []);
+        } catch {}
+      }
+    }
+    pulledUsers = dbEngine.deduplicateUsersList(pulledUsers);
+
+    // Merge missing users into backend directory without overwriting higher authoritative Firestore roles
+    if (pulledUsers.length > 0) {
+      try {
+        const currentDbUsers = await dbEngine.getUsers();
+        const existingEmails = new Set(currentDbUsers.map((u) => String(u.email || "").toLowerCase().trim()).filter(Boolean));
+        for (const pu of pulledUsers) {
+          const em = String(pu.email || "").toLowerCase().trim();
+          if (em && !existingEmails.has(em)) {
+            await dbEngine.upsertUser(pu);
+          }
+        }
       } catch {}
     }
+
+    appendGitHubLog({
+      action: "PULL",
+      status: "SUCCESS",
+      commitSha: commitSha || "ok",
+      repo,
+      branch,
+      recordsCount: records.length,
+      rateLimit,
+      httpStatus: 200,
+      message: `Pulled ${records.length} clan records & ${pulledUsers.length} users from ${repo}@${branch}`,
+      author: actorName,
+    });
 
     res.json({
       success: true,
       repo,
-      branch: "Main",
+      branch,
+      commitSha,
+      rateLimit,
       recordsCount: records.length,
+      usersCount: pulledUsers.length,
       records,
-      message: `Successfully pulled latest project files & clan dataset from ${repo}!`,
+      users: pulledUsers,
+      settings: pulledSettings,
+      projectConfig: pulledProjectConfig,
+      message: `Successfully pulled latest project files, users (${pulledUsers.length}) & clan dataset (${records.length} records) from ${repo}!`,
       timestamp: new Date().toISOString(),
     });
   } catch (err: any) {

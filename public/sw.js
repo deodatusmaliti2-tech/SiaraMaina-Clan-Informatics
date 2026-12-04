@@ -3,12 +3,12 @@ const STATIC_CACHE = `${CACHE_VERSION}-static`;
 const DATA_CACHE = `${CACHE_VERSION}-data`;
 
 const PRECACHE_URLS = [
-  "/manifest.json",
-  "/icon.svg",
-  "/siaramaina-logo.png",
-  "/branchStructure.js",
-  "/googleSheetsService.js",
-  "/appEnhancements.js"
+  "./manifest.json",
+  "./icon.svg",
+  "./siaramaina-logo.png",
+  "./branchStructure.js",
+  "./googleSheetsService.js",
+  "./appEnhancements.js"
 ];
 
 self.addEventListener("install", (event) => {
@@ -115,14 +115,14 @@ self.addEventListener("fetch", (event) => {
             const copy = networkRes.clone();
             copy.text().then((txt) => {
               if (txt && txt.includes("SiaraMaina Clan Informatics")) {
-                caches.open(STATIC_CACHE).then((cache) => cache.put("/", networkRes.clone())).catch(() => {});
+                caches.open(STATIC_CACHE).then((cache) => cache.put("./", networkRes.clone())).catch(() => {});
               }
             }).catch(() => {});
           }
           return networkRes;
         })
         .catch(async () => {
-          const cached = await caches.match("/");
+          const cached = (await caches.match("./")) || (await caches.match("/"));
           if (cached) return cached;
           return new Response(
             "<!DOCTYPE html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>SiaraMaina Offline</title></head><body style='font-family:system-ui,sans-serif;background:#064e3b;color:#fff;display:grid;place-items:center;min-height:100vh;margin:0;padding:24px;text-align:center;'><div><h1>SiaraMaina Clan Informatics</h1><p>You are currently offline. Reconnect to refresh the clan archive.</p></div></body></html>",
@@ -134,7 +134,7 @@ self.addEventListener("fetch", (event) => {
   }
 
   // Scripts & manifest: always network-first so iOS Safari / PWAs receive bug fixes immediately
-  if (url.pathname.endsWith(".js") || url.pathname === "/manifest.json") {
+  if (url.pathname.endsWith(".js") || url.pathname.endsWith("/manifest.json")) {
     event.respondWith(
       fetch(req, { cache: "no-cache" })
         .then((networkRes) => {

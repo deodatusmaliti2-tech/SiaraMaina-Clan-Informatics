@@ -1,73 +1,67 @@
 [
   {
-    "id": "admin-recovery",
-    "username": "admin-recovery",
-    "passwordHash": "db6d64cf523810bc2cb8f98f37965f4225ac65ef68a263715b1bd633fd047ad1",
-    "displayName": "Clan Administrator",
+    "uid": "6G8sxMl8cVh3ex2y1lyedqWrwVh2",
+    "email": "deodatusmaliti2@gmail.com",
+    "displayName": "Deodatus Maliti",
     "role": "admin",
-    "active": true
-  },
-  {
-    "id": "admin-recovery",
-    "username": "admin-recovery",
-    "passwordHash": "db6d64cf523810bc2cb8f98f37965f4225ac65ef68a263715b1bd633fd047ad1",
-    "displayName": "Clan Administrator",
-    "role": "admin",
-    "active": true
-  },
-  {
-    "id": "admin-1",
-    "username": "admin",
-    "passwordHash": "db6d64cf523810bc2cb8f98f37965f4225ac65ef68a263715b1bd633fd047ad1",
-    "displayName": "Clan Administrator",
-    "role": "admin",
-    "active": true
-  },
-  {
-    "id": "user-1788623201341",
-    "username": "Deodatus",
-    "passwordHash": "df2f628a281adca5d643c42ad1cd55c65c9ec56cc05aecaf905d81063b64ef13",
-    "displayName": "Deodatus",
-    "role": "admin",
-    "active": true
-  },
-  {
-    "id": "user-1788709605717",
-    "username": "Victor",
-    "passwordHash": "03ac674216f3e15c761ee1a5e255f067953623c8b388b4459e13f978d7c846f4",
-    "displayName": "Victor",
-    "role": "viewer",
-    "active": true
-  },
-  {
-    "id": "user-1788714597666",
-    "username": "Pius",
-    "passwordHash": "03ac674216f3e15c761ee1a5e255f067953623c8b388b4459e13f978d7c846f4",
-    "displayName": "Pius",
-    "role": "editor",
-    "active": true
-  },
-  {
-    "id": "user-1789407695723",
-    "username": "Honory",
-    "passwordHash": "03ac674216f3e15c761ee1a5e255f067953623c8b388b4459e13f978d7c846f4",
-    "displayName": "Honory",
-    "role": "editor",
-    "active": true
-  },
-  {
-    "uid": "user-b56b5484-7",
-    "email": "dmaliti@researchlinktz.com",
-    "displayName": "dmaliti",
-    "role": "editor",
-    "institution": "SiaraMaina Clan Informatics",
-    "branch": "all",
-    "passwordHash": "a049fe50f7bbdee19500a9ce3c02dcdbf1a190b66c04650411b60e225d76c716",
-    "salt": "a49957f6784c2ef1af2a0b2ae4fd7f00",
-    "createdAt": "2026-10-10T13:50:04.546Z",
-    "lastLogin": "2026-10-10T13:50:04.546Z",
-    "status": "active",
+    "branch": "general",
+    "approved": true,
     "active": true,
-    "provider": "password"
+    "pendingRoleAssignment": false,
+    "createdAt": "2026-11-26T18:03:41.857Z",
+    "lastLoginAt": "2026-12-04T10:32:16.857Z",
+    "updatedAt": "2026-12-04T10:47:50.799Z",
+    "id": "6G8sxMl8cVh3ex2y1lyedqWrwVh2"
+  },
+  {
+    "uid": "31CuDnn7xWbuN5jr1jbV5yM5HXZ2",
+    "email": "dmaliti@researchlinktz.com",
+    "displayName": "Victor Maliti",
+    "role": "editor",
+    "branch": "siara",
+    "approved": true,
+    "active": true,
+    "pendingRoleAssignment": false,
+    "createdAt": "2026-10-23T07:03:57.405Z",
+    "lastLoginAt": "2026-11-30T07:54:08.127Z",
+    "updatedAt": "2026-12-01T17:26:01.313Z",
+    "roleAssignedBy": "deodatusmaliti2@gmail.com",
+    "provisionedBy": "deodatusmaliti2@gmail.com",
+    "id": "31CuDnn7xWbuN5jr1jbV5yM5HXZ2",
+    "provider": "password",
+    "registeredRemotely": true,
+    "updatedBy": "deodatusmaliti2@gmail.com"
+  },
+  {
+    "uid": "8VcrC7dyZZSk3ifR7ZxGKKg4mtJ2",
+    "email": "director@researchlinktz.com",
+    "displayName": "Fadhili",
+    "role": "viewer",
+    "branch": "general",
+    "approved": true,
+    "active": true,
+    "pendingRoleAssignment": false,
+    "createdAt": "2026-10-25T11:39:35.846Z",
+    "lastLoginAt": "2026-11-24T12:23:17.955Z",
+    "updatedAt": "2026-10-25T11:33:23.637Z",
+    "roleAssignedBy": "deodatusmaliti2@gmail.com",
+    "provisionedBy": "deodatusmaliti2@gmail.com",
+    "id": "8VcrC7dyZZSk3ifR7ZxGKKg4mtJ2"
+  },
+  {
+    "updatedAt": "2026-11-30T14:30:39.975Z",
+    "createdAt": "2026-11-30T13:55:13.245Z",
+    "active": true,
+    "lastLoginAt": "2026-11-30T13:55:07.424Z",
+    "updatedBy": "deodatusmaliti2@gmail.com",
+    "role": "editor",
+    "approved": true,
+    "pendingRoleAssignment": false,
+    "uid": "YH004ws22vRDhUxcn6Zun2uKR9i2",
+    "registeredRemotely": true,
+    "email": "jpatrick.ict@gmail.com",
+    "displayName": "jackson patrick",
+    "branch": "general",
+    "id": "YH004ws22vRDhUxcn6Zun2uKR9i2"
   }
 ]

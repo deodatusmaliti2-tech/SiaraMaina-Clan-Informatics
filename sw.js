@@ -9,12 +9,13 @@
 
 const CACHE_NAME = 'siaramaina-v2.3-github-synced';
 const ASSETS_TO_CACHE = [
-  '/',
-  '/index.html',
-  '/SiaraMainaInformatics.html',
-  '/diagnostic.html',
-  '/siara-maina-clan-data.json',
-  '/firebase-applet-config.json'
+  './',
+  './index.html',
+  './SiaraMainaInformatics.html',
+  './diagnostic.html',
+  './siara-maina-clan-data.json',
+  './siara-maina-users.json',
+  './firebase-applet-config.json'
 ];
 
 self.addEventListener('install', (event) => {

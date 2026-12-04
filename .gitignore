@@ -8,6 +8,12 @@ tmp/
 temp_*
 fetched_*.html
 *.checksum
+*.tar.gz
+*.key
+*.pem
+.env
+.env.*
+!.env.example
+.DS_Store
+untitled.tsx
 server/data/github_token.json
-
-

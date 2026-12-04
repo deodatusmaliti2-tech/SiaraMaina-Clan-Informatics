@@ -2037,24 +2037,44 @@ export const dbEngine = {
     return { changed: false, syncMode: getPublicSyncMode() };
   },
 
-  // Deduplicate users list by email
+  // Deduplicate users list by email (or UID fallback) and strip sensitive legacy hash fields
   deduplicateUsersList: (list: AppUserProfile[]): AppUserProfile[] => {
     if (!Array.isArray(list)) return [];
+    const stripSecrets = (raw: any): AppUserProfile => {
+      const copy: any = { ...raw };
+      delete copy.passwordHash;
+      delete copy.salt;
+      return copy as AppUserProfile;
+    };
     const parseTs = (v?: string) => {
       if (!v) return 0;
       const t = new Date(v).getTime();
       return Number.isNaN(t) ? 0 : t;
     };
     const map = new Map<string, AppUserProfile>();
-    list.forEach(u => {
-      if (!u || !u.email) return;
-      const emailKey = String(u.email).toLowerCase().trim();
-      if (!emailKey) return;
+    list.forEach(rawU => {
+      if (!rawU) return;
+      const u = stripSecrets(rawU);
+      const emailKey = String(u.email || "").toLowerCase().trim();
+      const uidKey = String(u.uid || (u as any).id || "").trim();
+      const mapKey = emailKey || uidKey;
+      if (!mapKey) return;
 
-      if (!map.has(emailKey)) {
-        map.set(emailKey, { ...u, email: emailKey });
+      const normalizedUser: AppUserProfile = {
+        ...u,
+        uid: uidKey || u.uid,
+        email: emailKey || "",
+      };
+      if (emailKey === TRUSTED_OWNER_EMAIL.toLowerCase()) {
+        normalizedUser.role = "admin";
+        normalizedUser.approved = true;
+        normalizedUser.active = true;
+      }
+
+      if (!map.has(mapKey)) {
+        map.set(mapKey, normalizedUser);
       } else {
-        const existing = map.get(emailKey)!;
+        const existing = map.get(mapKey)!;
         const existingIsLegacy = String(existing.uid || "").startsWith("user-");
         const newIsLegacy = String(u.uid || "").startsWith("user-");
         let preferredUid = existing.uid || u.uid;
@@ -2067,15 +2087,15 @@ export const dbEngine = {
         const exTs = parseTs((existing as any).updatedAt || existing.lastLoginAt || existing.createdAt);
         const newTs = parseTs((u as any).updatedAt || u.lastLoginAt || u.createdAt);
         const incomingWins = (newTs > exTs) || (newTs === exTs && (!newIsLegacy || existingIsLegacy));
-        const primary: any = incomingWins ? u : existing;
-        const secondary: any = incomingWins ? existing : u;
+        const primary: any = incomingWins ? normalizedUser : existing;
+        const secondary: any = incomingWins ? existing : normalizedUser;
 
         const isMaster = emailKey === TRUSTED_OWNER_EMAIL.toLowerCase();
         const merged: AppUserProfile = {
           ...secondary,
           ...primary,
           uid: preferredUid,
-          email: emailKey,
+          email: emailKey || primary.email || secondary.email || "",
           displayName: primary.displayName || secondary.displayName || (emailKey.split("@")[0] || "Clan Member"),
           role: isMaster ? "admin" : (primary.role || secondary.role || "viewer"),
           branch: primary.branch || secondary.branch || "general",
@@ -2084,7 +2104,9 @@ export const dbEngine = {
           createdAt: existing.createdAt || u.createdAt || new Date().toISOString(),
           lastLoginAt: (parseTs(u.lastLoginAt) >= parseTs(existing.lastLoginAt) ? u.lastLoginAt : existing.lastLoginAt) || new Date().toISOString(),
         };
-        map.set(emailKey, merged);
+        delete (merged as any).passwordHash;
+        delete (merged as any).salt;
+        map.set(mapKey, merged);
       }
     });
     return Array.from(map.values());
@@ -2096,23 +2118,34 @@ export const dbEngine = {
       if (isServerFirestoreAvailable() && idToken && uid) {
         const d = await fsRestGetDoc(FS_PROJECT_ID, FS_DATABASE_ID, "users", uid, idToken);
         if (d) {
+          const emailLower = (d.email || "").toLowerCase().trim();
+          const isMaster = emailLower === TRUSTED_OWNER_EMAIL.toLowerCase();
           return {
             uid,
-            email: (d.email || "").toLowerCase().trim(),
+            email: emailLower,
             displayName: d.displayName || d.email || "Member",
-            role: (d.role === "admin" || d.role === "editor") ? d.role : "viewer",
+            role: isMaster ? "admin" : ((d.role === "admin" || d.role === "editor") ? d.role : "viewer"),
             branch: d.branch || "general",
-            approved: d.approved !== false,
-            active: d.active !== false,
+            approved: isMaster ? true : (d.approved !== false),
+            active: isMaster ? true : (d.active !== false),
+            phone: d.phone,
+            institution: d.institution,
+            updatedBy: d.updatedBy,
+            roleAssignedBy: d.roleAssignedBy,
+            roleAssignedAt: d.roleAssignedAt,
+            provisionedBy: d.provisionedBy,
+            updatedAt: d.updatedAt,
+            pendingRoleAssignment: d.pendingRoleAssignment,
+            registeredRemotely: d.registeredRemotely,
             createdAt: d.createdAt || new Date().toISOString(),
             lastLoginAt: d.lastLoginAt || new Date().toISOString(),
-          };
+          } as AppUserProfile;
         }
       }
     } catch (e) {
       handleServerFirestoreError(e, "getUser");
     }
-    const local = readJsonFile(usersJsonPath) || [];
+    const local = dbEngine.deduplicateUsersList(readJsonFile(usersJsonPath) || []);
     return local.find((u: any) => u.uid === uid || (u.email && u.email.toLowerCase().trim() === uid.toLowerCase().trim())) || null;
   },
 
@@ -2125,19 +2158,28 @@ export const dbEngine = {
       if (isServerFirestoreAvailable() && idToken) {
         const docs = await fsRestListCollection(FS_PROJECT_ID, FS_DATABASE_ID, "users", idToken);
         docs.forEach(({ id: docId, data: dat }) => {
+          const emailLower = (dat.email || "").toLowerCase().trim();
+          const isMaster = emailLower === TRUSTED_OWNER_EMAIL.toLowerCase();
           list.push({
             uid: docId,
-            email: (dat.email || "").toLowerCase().trim(),
+            email: emailLower,
             displayName: dat.displayName || dat.email || "Member",
-            role: (dat.role === "admin" || dat.role === "editor") ? dat.role : "viewer",
+            role: isMaster ? "admin" : ((dat.role === "admin" || dat.role === "editor") ? dat.role : "viewer"),
             branch: dat.branch || "general",
-            approved: dat.approved !== false,
-            active: dat.active !== false,
+            approved: isMaster ? true : (dat.approved !== false),
+            active: isMaster ? true : (dat.active !== false),
+            phone: dat.phone,
+            institution: dat.institution,
+            updatedBy: dat.updatedBy,
+            roleAssignedBy: dat.roleAssignedBy,
+            roleAssignedAt: dat.roleAssignedAt,
+            provisionedBy: dat.provisionedBy,
+            updatedAt: dat.updatedAt,
             pendingRoleAssignment: dat.pendingRoleAssignment,
             registeredRemotely: dat.registeredRemotely,
             createdAt: dat.createdAt || new Date().toISOString(),
             lastLoginAt: dat.lastLoginAt || new Date().toISOString(),
-          });
+          } as AppUserProfile);
         });
         firestoreFetched = true;
       }

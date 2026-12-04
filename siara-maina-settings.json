@@ -1,6 +1,6 @@
 {
   "project": "SiaraMaina Clan Informatics - App Configurations & Settings",
-  "exportedAt": "2026-11-06T17:40:01.494Z",
+  "exportedAt": "2026-12-04T10:48:52.171Z",
   "lastPublishedBy": "Deodatus Maliti",
   "settings": {
     "viewStyle": "line",
@@ -10,5 +10,5 @@
     "customQuery": ""
   },
   "customBackendUrl": "",
-  "detailViewMode": "modal"
+  "detailViewMode": "drawer"
 }

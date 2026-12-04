@@ -313,7 +313,7 @@
   }
 
   window.copyPwaAppLink = async function () {
-    var link = window.location.origin + "/";
+    var link = window.location.origin + (window.location.pathname || "/");
     try {
       if (navigator.clipboard && navigator.clipboard.writeText) {
         await navigator.clipboard.writeText(link);
@@ -461,7 +461,7 @@
       window.location.reload();
     });
     navigator.serviceWorker
-      .register("/sw.js", { scope: "/", updateViaCache: "none" })
+      .register("./sw.js", { scope: "./", updateViaCache: "none" })
       .then(function (reg) {
         if (!reg) return;
         if (reg.waiting) {

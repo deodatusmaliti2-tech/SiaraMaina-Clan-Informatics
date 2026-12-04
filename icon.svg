@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="SiaraMaina Clan Informatics">
+  <defs>
+    <linearGradient id="bgGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#064e3b"/>
+      <stop offset="100%" stop-color="#022c22"/>
+    </linearGradient>
+    <linearGradient id="slopeGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#10b981"/>
+      <stop offset="100%" stop-color="#047857"/>
+    </linearGradient>
+    <linearGradient id="snowGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="100%" stop-color="#dbeafe"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="108" fill="url(#bgGrad)"/>
+  <circle cx="384" cy="128" r="46" fill="#e9bf52" opacity="0.95"/>
+  <!-- Mount Kilimanjaro silhouette -->
+  <path d="M44 390 L190 176 L244 156 L292 162 L346 184 L468 390 Z" fill="url(#slopeGrad)"/>
+  <!-- Snow-capped summit -->
+  <path d="M190 176 L244 156 L292 162 L346 184 L322 224 L292 208 L266 232 L236 210 L204 226 Z" fill="url(#snowGrad)"/>
+  <!-- Foreground emerald foothills -->
+  <path d="M36 420 Q160 330 278 374 T476 382 L476 460 Q256 492 36 460 Z" fill="#065f46"/>
+  <!-- Gold heritage crest bar -->
+  <rect x="140" y="404" width="232" height="10" rx="5" fill="#e9bf52"/>
+  <text x="256" y="454" text-anchor="middle" font-family="Georgia, serif" font-size="34" font-weight="700" fill="#fef3c7" letter-spacing="3">SIARAMAINA</text>
+</svg>

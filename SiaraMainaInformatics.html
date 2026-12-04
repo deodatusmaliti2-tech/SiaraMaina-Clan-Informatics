@@ -12,13 +12,13 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="SiaraMaina">
-  <link rel="manifest" href="/manifest.json" crossorigin="use-credentials">
-  <link rel="icon" type="image/svg+xml" href="/icon.svg">
-  <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
-  <link rel="apple-touch-icon" sizes="152x152" href="/pwa-192x192.png">
-  <link rel="apple-touch-icon" sizes="120x120" href="/pwa-192x192.png">
-  <link rel="apple-touch-icon-precomposed" sizes="180x180" href="/apple-touch-icon.png">
-  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+  <link rel="manifest" href="./manifest.json" crossorigin="use-credentials">
+  <link rel="icon" type="image/svg+xml" href="./icon.svg">
+  <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png">
+  <link rel="apple-touch-icon" sizes="152x152" href="./pwa-192x192.png">
+  <link rel="apple-touch-icon" sizes="120x120" href="./pwa-192x192.png">
+  <link rel="apple-touch-icon-precomposed" sizes="180x180" href="./apple-touch-icon.png">
+  <link rel="apple-touch-icon" href="./apple-touch-icon.png">
   <!-- Global Error Handler & Cross-Origin Shield -->
   <script>
     // Safe Storage Fallback for strict third-party iframes & privacy-restricted mobile browsers
@@ -2153,6 +2153,9 @@
           const isCurrentUserAdmin = isMasterUser || (resolvedSelfRole === "admin" && window._firestoreAuthoritativeActive !== false);
           if (isCurrentUserAdmin) {
             attachAdminUsersAndNotifListeners();
+            if (typeof window.syncUsersDirectoryFromCloud === "function") {
+              window.syncUsersDirectoryFromCloud(false, false).catch(function() {});
+            }
           }
         })();
       }
@@ -3559,12 +3562,15 @@
               list.push(dat);
             });
             const deduplicated = typeof deduplicateUsers === "function" ? deduplicateUsers(list) : list;
-            return deduplicated.filter(u =>
+            const filtered1 = deduplicated.filter(u =>
               u && u.uid &&
               !window._recentlyDeletedUids.has(u.uid) &&
               !window._recentlyDeletedUids.has(u.id) &&
               (!u.email || !window._recentlyDeletedEmails.has(u.email.toLowerCase().trim()))
             );
+            if (filtered1.length > 0) {
+              return filtered1;
+            }
           } catch(err) {
             handleFirestoreQuotaOrError(err, "cloudFirestoreFetchAllUsers", OperationType.LIST, "users");
           }
@@ -8323,7 +8329,7 @@
   </div>
   <div id="pwaMobileInstallBanner" role="region" aria-label="Install SiaraMaina App" style="display:none; align-items:center; justify-content:space-between; gap:10px; background:linear-gradient(90deg, #064e3b 0%, #065f46 100%); color:#ecfdf5; padding:9px 14px; border-bottom:1.5px solid #10b981; box-shadow:0 2px 8px rgba(4,31,20,0.16);">
     <div style="display:flex; align-items:center; gap:10px; min-width:0; flex:1;">
-      <img src="/pwa-192x192.png" alt="SiaraMaina Icon" width="36" height="36" style="border-radius:9px; border:1px solid rgba(233,191,82,0.55); flex-shrink:0; background:#022c22;">
+      <img src="./pwa-192x192.png" alt="SiaraMaina Icon" width="36" height="36" style="border-radius:9px; border:1px solid rgba(233,191,82,0.55); flex-shrink:0; background:#022c22;">
       <div style="min-width:0;">
         <div style="font-size:0.82rem; font-weight:800; color:#ffffff; line-height:1.2; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">Install SiaraMaina App</div>
         <div id="pwaMobileInstallSubtitle" style="font-size:0.7rem; color:#a7f3d0; line-height:1.25; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">Add to your Home Screen for quick &amp; offline access</div>
@@ -10282,7 +10288,7 @@
     <div class="modal-box" style="max-width:460px; width:92vw; padding:22px;">
       <div class="modal-head" style="margin-bottom:12px;">
         <div style="display:flex; align-items:center; gap:10px;">
-          <img src="/pwa-192x192.png" alt="SiaraMaina Icon" width="40" height="40" style="border-radius:10px; border:1px solid #10b981; flex-shrink:0;">
+          <img src="./pwa-192x192.png" alt="SiaraMaina Icon" width="40" height="40" style="border-radius:10px; border:1px solid #10b981; flex-shrink:0;">
           <div>
             <h3 id="pwaGuideModalTitle" style="margin:0; font-size:1.05rem; color:#065f46; font-weight:800;">📲 Install SiaraMaina App</h3>
             <div id="pwaGuideModalBadge" style="font-size:0.72rem; color:#475569; font-weight:600;">Works on Mobile, Tablet &amp; Desktop</div>
@@ -14198,113 +14204,8 @@ function doGet(e) {
     window.openLoginModal = openLoginModal;
 
     function updateUIAuthState(user, customData) {
-      var screen = document.getElementById("loginScreen");
-      var alertEl = document.getElementById("loginAlert");
-      var regAlert = document.getElementById("registerAlert");
-      var btn = document.getElementById("firebaseAuthBtn");
-      var area = document.getElementById("accountArea");
-      var topbarMgmtBtn = document.getElementById("topbarUserMgmtBtn");
-      var userMgmtBtn = document.getElementById("userManagementDropdownBtn");
-
-      if (user && !user.isAnonymous) {
-        // 1. Immediately and unconditionally close login modal
-        closeLoginModal();
-
-        // 2. Synchronize currentUser object
-        var email = user.email || "";
-        var defaultRole = email.toLowerCase().indexOf("deodatusmaliti") !== -1 ? "admin" : "viewer";
-
-        if (customData) {
-          currentUser = Object.assign({}, customData);
-          if (!currentUser.role) currentUser.role = defaultRole;
-        } else if (!currentUser || currentUser.uid !== user.uid) {
-          currentUser = {
-            uid: user.uid,
-            email: user.email,
-            displayName: user.displayName || (user.email ? user.email.split("@")[0] : "Clan Member"),
-            role: defaultRole,
-            active: true
-          };
-        }
-
-        // 3. Render User Profile & Sign-Out Controls in Account Area (skip redundant DOM writes to prevent topbar jitter)
-        if (area) {
-          var esc = typeof escapeHtml === "function" ? escapeHtml : safeEscape;
-          var displayName = currentUser.displayName || (currentUser.email ? currentUser.email.split("@")[0] : "Member");
-          var userRole = currentUser.role || defaultRole;
-          var uiAuthAreaKey = [currentUser.uid || "", currentUser.email || "", displayName, userRole].join("|");
-          if (area.dataset.renderedAuthKey !== uiAuthAreaKey) {
-            area.dataset.renderedAuthKey = uiAuthAreaKey;
-            var initials = (displayName || "U").charAt(0).toUpperCase();
-            var rLabel = typeof roleLabel === "function" ? roleLabel(userRole) : userRole.toUpperCase();
-            area.innerHTML = `
-              <div style="display:flex; align-items:center; gap:8px;">
-                <div style="width:28px; height:28px; border-radius:50%; background:var(--gold); color:var(--forest); font-weight:900; font-size:0.75rem; display:grid; place-items:center; border:1px solid rgba(255,255,255,0.4); flex-shrink:0;">
-                  ${esc(initials)}
-                </div>
-                <div style="display:flex; flex-direction:column; gap:2px; text-align:left; line-height:1.2;">
-                  <span style="font-weight:bold; color:#fff; font-size:0.72rem; max-width:130px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${esc(currentUser.email || "")}">${esc(displayName)}</span>
-                  <span class="role-badge role-${userRole}" style="margin:0; padding:1px 6px; font-size:0.56rem; width:fit-content; line-height:1; text-transform:uppercase; font-weight:800;">${rLabel}</span>
-                </div>
-                <button id="topbarLogoutBtn" class="top-button" type="button" onclick="logOut()" style="padding:5px 10px; font-size:0.68rem; background:rgba(239,68,68,0.25); border:1px solid rgba(239,68,68,0.5); color:#fff; border-radius:7px; cursor:pointer; line-height:1; height:auto; margin-left:4px; font-weight:800; transition:all 0.15s ease;" onmouseover="this.style.background='rgba(239,68,68,0.45)'" onmouseout="this.style.background='rgba(239,68,68,0.25)'" title="Sign out of current account">🚪 Log Out</button>
-              </div>
-            `;
-          }
-        }
-
-        // 4. Update Header Authentication Button
-        if (btn) {
-          var esc = typeof escapeHtml === "function" ? escapeHtml : safeEscape;
-          var shortName = (currentUser.displayName || currentUser.email || "Account").split("@")[0].split(" ")[0];
-          var uiAuthBtnKey = [shortName, currentUser.email || "", currentUser.role || ""].join("|");
-          if (btn.dataset.renderedAuthKey !== uiAuthBtnKey) {
-            btn.dataset.renderedAuthKey = uiAuthBtnKey;
-            btn.innerHTML = "<span>🔑</span><span>Account (" + esc(shortName) + ")</span>";
-            btn.style.background = "#103d2b";
-            btn.style.color = "#e9bf52";
-            btn.style.border = "1px solid #e9bf52";
-            btn.style.display = "inline-flex";
-            btn.title = "Signed in as " + (currentUser.email || "") + " (" + (currentUser.role || "viewer") + ") - Click to switch accounts or options";
-          }
-        }
-
-        if (topbarMgmtBtn) topbarMgmtBtn.style.display = (typeof hasPermission === "function" && hasPermission("manageUsers")) ? "inline-flex" : "none";
-        if (userMgmtBtn) userMgmtBtn.style.display = (typeof hasPermission === "function" && hasPermission("manageUsers")) ? "block" : "none";
-      } else {
-        // Unauthenticated / Signed-out state
-        currentUser = null;
-        if (screen && !screen.classList.contains("open")) {
-          closeLoginModal();
-        }
-        if (area) {
-          if (area.dataset.renderedAuthKey !== "__signed_out__") {
-            area.dataset.renderedAuthKey = "__signed_out__";
-            area.innerHTML = "";
-          }
-        }
-        if (btn) {
-          if (btn.dataset.renderedAuthKey !== "__signed_out__") {
-            btn.dataset.renderedAuthKey = "__signed_out__";
-            btn.innerHTML = "<span>🔑</span><span>Sign In (Firebase)</span>";
-            btn.style.background = "var(--forest)";
-            btn.style.color = "#fff";
-            btn.style.border = "1px solid var(--forest)";
-            btn.style.display = "inline-flex";
-            btn.title = "Click to sign in to SiaraMaina Clan Informatics";
-          }
-        }
-        if (topbarMgmtBtn) topbarMgmtBtn.style.display = "none";
-        if (userMgmtBtn) userMgmtBtn.style.display = "none";
-      }
-
-      // Update diagnostic panel
-      if (typeof updateFirebaseDebugPanel === "function") {
-        updateFirebaseDebugPanel(user);
-      }
-
-      // Re-evaluate DOM permissions
-      if (typeof applyRolePermissions === "function") {
-        applyRolePermissions();
+      if (typeof window._canonicalUpdateUIAuthState === "function") {
+        return window._canonicalUpdateUIAuthState(user, customData);
       }
     }
     window.updateUIAuthState = updateUIAuthState;
@@ -14999,8 +14900,10 @@ if (el) el.value = val;
     }
 
     async function syncUsersDirectoryFromCloud(showLoadingNotice, forceRefresh) {
-      var currRole = (currentUser && currentUser.role) ? String(currentUser.role).toLowerCase() : "";
-      if (!currentUser || currRole !== "admin") {
+      var currRole = (currentUser && currentUser.role) ? String(currentUser.role).toLowerCase().trim() : "";
+      var currEmail = (currentUser && currentUser.email) ? String(currentUser.email).toLowerCase().trim() : "";
+      var isMasterEmail = currEmail === "deodatusmaliti2@gmail.com";
+      if (!currentUser || (currRole !== "admin" && !isMasterEmail)) {
         return { firestoreSynced: false, count: 0 };
       }
       if (window._usersDirectorySyncPromise && !forceRefresh) {
@@ -15059,7 +14962,13 @@ if (el) el.value = val;
               if (res.ok) {
                 const data = await res.json();
                 if (data && data.success && Array.isArray(data.users) && data.users.length > 0) {
-                  latestBackendUsers = filterNonDeletedUsers(data.users);
+                  latestBackendUsers = filterNonDeletedUsers(data.users.map(function(u) {
+                    if (!u || typeof u !== "object") return u;
+                    var clean = Object.assign({}, u);
+                    delete clean.passwordHash;
+                    delete clean.salt;
+                    return clean;
+                  }));
                   window._backendUsersCache = latestBackendUsers;
                   commitMerged();
                 }
@@ -15070,6 +14979,45 @@ if (el) el.value = val;
           })();
 
           await Promise.allSettled([fsTask, backendTask]);
+
+          // 3. Static / GitHub Pages fallback if both Firestore & Backend returned 0 users
+          if ((!Array.isArray(users) || users.length === 0) && latestFsUsers.length === 0 && latestBackendUsers.length === 0) {
+            try {
+              const staticRes = await fetch("./siara-maina-users.json?t=" + Date.now());
+              if (staticRes && staticRes.ok) {
+                const staticJson = await staticRes.json();
+                const rawList = Array.isArray(staticJson)
+                  ? staticJson
+                  : (staticJson && Array.isArray(staticJson.users) ? staticJson.users : []);
+                if (rawList.length > 0) {
+                  latestBackendUsers = filterNonDeletedUsers(rawList.map(function(u) {
+                    var clean = Object.assign({}, u);
+                    delete clean.passwordHash;
+                    delete clean.salt;
+                    return clean;
+                  }));
+                  window._backendUsersCache = latestBackendUsers;
+                  commitMerged();
+                }
+              }
+            } catch(staticErr) {}
+          }
+
+          // 4. Guarantee the active signed-in admin appears in directory even completely offline
+          if ((!Array.isArray(users) || users.length === 0) && currentUser && currentUser.email) {
+            users = deduplicateUsers([{
+              uid: currentUser.uid || "user-admin",
+              email: String(currentUser.email).toLowerCase().trim(),
+              displayName: currentUser.displayName || currentUser.email.split("@")[0] || "Admin",
+              role: isMasterEmail ? "admin" : (currRole || "admin"),
+              branch: currentUser.branch || "general",
+              approved: true,
+              active: true,
+              createdAt: new Date().toISOString()
+            }]);
+            window.users = users;
+            try { localStorage.setItem("siaramaina_users", JSON.stringify(users)); } catch(e) {}
+          }
         } finally {
           window._usersDirectorySyncing = false;
           window._usersDirectorySyncPromise = null;
@@ -16361,20 +16309,40 @@ SiaraMaina Clan Council & Administration`;
       if (!container) return;
 
       container.innerHTML = `<div style="padding:20px; text-align:center; color:var(--muted); font-size:0.8rem; font-weight:bold;">
-        ⏳ Fetching the last 50 audit entries from Supabase / Local Ledger...
+        ⏳ Fetching recent security audit entries...
       </div>`;
 
       try {
-        const res = await fetch(getBackendApiUrl("/api/db/supabase-audit-logs"));
-        const payload = await res.json();
-        const logsList = Array.isArray(payload.data) ? payload.data : (Array.isArray(payload.logs) ? payload.logs : []);
-        if (payload.success && logsList.length >= 0) {
-          window._auditLogsData = logsList;
-          window._auditLogsPage = 1;
-          renderAuditLogsPage();
-        } else {
-          container.innerHTML = `<div style="padding:20px; text-align:center; color:var(--muted);">No audit entries returned from server.</div>`;
+        const authHeaders = (typeof getAuthApiHeaders === "function") ? await getAuthApiHeaders(false) : {};
+        const res = await fetch(getBackendApiUrl("/api/db/supabase-audit-logs"), { headers: authHeaders });
+        if (res.ok) {
+          const payload = await res.json();
+          const logsList = Array.isArray(payload.data) ? payload.data : (Array.isArray(payload.logs) ? payload.logs : []);
+          if (payload.success && logsList.length >= 0) {
+            window._auditLogsData = logsList;
+            window._auditLogsPage = 1;
+            renderAuditLogsPage();
+            return;
+          }
         }
+        // Fallback to local sync logs if backend is unavailable or unauthorized in static mode
+        var localAuditFallback = [];
+        try {
+          var syncEntries = JSON.parse(localStorage.getItem("siaraMainaClanSyncLogs") || "[]");
+          localAuditFallback = syncEntries.slice(0, 50).map(function(l, idx) {
+            return {
+              id: l.id || ("local-audit-" + idx),
+              eventType: (l.github && l.github.action) ? ("GITHUB_" + l.github.action) : "SYNC_EVENT",
+              summary: l.message || "Synchronization event",
+              actorEmail: l.author || (currentUser && currentUser.email) || "system",
+              timestamp: l.timestamp || new Date().toISOString(),
+              ipAddress: "local"
+            };
+          });
+        } catch(e) {}
+        window._auditLogsData = localAuditFallback;
+        window._auditLogsPage = 1;
+        renderAuditLogsPage();
       } catch (err) {
         console.error("Failed to load audit logs:", err);
         container.innerHTML = `<div style="padding:20px; text-align:center; color:#dc2626;">Error fetching logs: ${escapeHtml(err.message)}</div>`;
@@ -16735,7 +16703,7 @@ SiaraMaina Clan Council & Administration`;
     }
 
     function githubFilePath(file) {
-      return file === "users" ? "siara-maina-clan-users.json" : file;
+      return file === "users" ? "siara-maina-users.json" : file;
     }
 
     function extractGitHubRateLimit(response) {
@@ -37472,13 +37440,7 @@ setVal("deathAge", ageAtDeath(draft));
                 body: JSON.stringify({
                   message: "Auto-sync CSV member import (" + newlyImportedOrUpdatedMembers.length + " records)",
                   files: {
-                    "siara-maina-clan-data.json": JSON.stringify(records, null, 2),
-                    "siara-maina-project-config.json": JSON.stringify({
-                      project: "SiaraMaina Clan Informatics",
-                      version: "2.5.0",
-                      exportedAt: new Date().toISOString(),
-                      repository: getActiveGitHubRepo()
-                    }, null, 2)
+                    "siara-maina-clan-data.json": JSON.stringify(records, null, 2)
                   }
                 })
               }).catch(function(ghSyncErr) {
@@ -38464,9 +38426,11 @@ setVal("deathAge", ageAtDeath(draft));
         "Accept": "application/vnd.github+json",
         "Content-Type": "application/json"
       };
+      var latestRateLimit = null;
 
       // 1. Get branch reference
-      var refRes = await fetch(apiBase + "/git/ref/heads/" + targetBranch, { headers: authHeaders });
+      var refRes = await fetch(apiBase + "/git/ref/heads/" + encodeURIComponent(targetBranch), { headers: authHeaders });
+      latestRateLimit = extractGitHubRateLimit(refRes) || latestRateLimit;
       var latestCommitSha = null;
       var baseTreeSha = null;
 
@@ -38475,6 +38439,7 @@ setVal("deathAge", ageAtDeath(draft));
         latestCommitSha = (refData.object && refData.object.sha) || refData.sha;
         if (latestCommitSha) {
           var commitRes = await fetch(apiBase + "/git/commits/" + latestCommitSha, { headers: authHeaders });
+          latestRateLimit = extractGitHubRateLimit(commitRes) || latestRateLimit;
           if (commitRes.ok) {
             var cData = await commitRes.json();
             baseTreeSha = (cData.tree && cData.tree.sha) || null;
@@ -38482,23 +38447,28 @@ setVal("deathAge", ageAtDeath(draft));
         }
       }
 
-      // 2. Upload blobs for each file (no 1MB limit - supports up to 100MB per file)
+      // 2. Upload blobs for each file (supports UTF-8 strings and pre-encoded { encoding: "base64", content } binaries)
       var treeEntries = [];
       for (var filePath in filesMap) {
         if (filesMap.hasOwnProperty(filePath)) {
-          var contentStr = filesMap[filePath];
+          var entryVal = filesMap[filePath];
           var base64 = "";
-          try {
-            var utf8Bytes = new TextEncoder().encode(contentStr);
-            var len = utf8Bytes.byteLength;
-            var binary = "";
-            var chunk = 0x8000;
-            for (var i = 0; i < len; i += chunk) {
-              binary += String.fromCharCode.apply(null, utf8Bytes.subarray(i, Math.min(i + chunk, len)));
+          if (entryVal && typeof entryVal === "object" && entryVal.encoding === "base64" && typeof entryVal.content === "string") {
+            base64 = entryVal.content;
+          } else {
+            var contentStr = typeof entryVal === "string" ? entryVal : JSON.stringify(entryVal, null, 2);
+            try {
+              var utf8Bytes = new TextEncoder().encode(contentStr);
+              var len = utf8Bytes.byteLength;
+              var binary = "";
+              var chunk = 0x8000;
+              for (var i = 0; i < len; i += chunk) {
+                binary += String.fromCharCode.apply(null, utf8Bytes.subarray(i, Math.min(i + chunk, len)));
+              }
+              base64 = btoa(binary);
+            } catch (bErr) {
+              base64 = btoa(unescape(encodeURIComponent(contentStr)));
             }
-            base64 = btoa(binary);
-          } catch (bErr) {
-            base64 = btoa(unescape(encodeURIComponent(contentStr)));
           }
 
           var blobRes = await fetch(apiBase + "/git/blobs", {
@@ -38509,11 +38479,13 @@ setVal("deathAge", ageAtDeath(draft));
               encoding: "base64"
             })
           });
+          latestRateLimit = extractGitHubRateLimit(blobRes) || latestRateLimit;
 
           if (!blobRes.ok) {
             var bErrText = await blobRes.text().catch(function() { return ""; });
             var bErr = new Error("Failed to upload blob for " + filePath + " (HTTP " + blobRes.status + "): " + bErrText);
             bErr.status = blobRes.status;
+            bErr.rateLimit = latestRateLimit;
             throw bErr;
           }
 
@@ -38537,10 +38509,12 @@ setVal("deathAge", ageAtDeath(draft));
         headers: authHeaders,
         body: JSON.stringify(treePayload)
       });
+      latestRateLimit = extractGitHubRateLimit(treeRes) || latestRateLimit;
       if (!treeRes.ok) {
         var tErr = await treeRes.text().catch(function() { return ""; });
         var tErrObj = new Error("GitHub Tree creation failed (HTTP " + treeRes.status + "): " + tErr);
         tErrObj.status = treeRes.status;
+        tErrObj.rateLimit = latestRateLimit;
         throw tErrObj;
       }
       var treeData = await treeRes.json();
@@ -38559,17 +38533,19 @@ setVal("deathAge", ageAtDeath(draft));
         headers: authHeaders,
         body: JSON.stringify(commitPayload)
       });
+      latestRateLimit = extractGitHubRateLimit(commitRes) || latestRateLimit;
       if (!commitRes.ok) {
         var cErr = await commitRes.text().catch(function() { return ""; });
         var cErrObj = new Error("GitHub Commit creation failed (HTTP " + commitRes.status + "): " + cErr);
         cErrObj.status = commitRes.status;
+        cErrObj.rateLimit = latestRateLimit;
         throw cErrObj;
       }
       var commitData = await commitRes.json();
       var newCommitSha = commitData.sha;
 
       // 5. Update branch reference
-      var updateRefRes = await fetch(apiBase + "/git/refs/heads/" + targetBranch, {
+      var updateRefRes = await fetch(apiBase + "/git/refs/heads/" + encodeURIComponent(targetBranch), {
         method: "PATCH",
         headers: authHeaders,
         body: JSON.stringify({
@@ -38577,6 +38553,7 @@ setVal("deathAge", ageAtDeath(draft));
           force: true
         })
       });
+      latestRateLimit = extractGitHubRateLimit(updateRefRes) || latestRateLimit;
       if (!updateRefRes.ok) {
         if (updateRefRes.status === 404 || updateRefRes.status === 422) {
           await fetch(apiBase + "/git/refs", {
@@ -38594,7 +38571,10 @@ setVal("deathAge", ageAtDeath(draft));
         sha: newCommitSha,
         commit: { sha: newCommitSha },
         treeSha: newTreeSha,
-        filesCount: treeEntries.length
+        filesCount: treeEntries.length,
+        totalFiles: treeEntries.length,
+        isFullClone: true,
+        rateLimit: latestRateLimit
       };
     }
     window.pushGitTreeCommit = pushGitTreeCommit;
@@ -38605,46 +38585,89 @@ setVal("deathAge", ageAtDeath(draft));
       var authorName = (typeof currentUser !== "undefined" && currentUser) ? (currentUser.displayName || currentUser.email) : "Admin";
 
       var filesToCommit = {};
+      var bundleLoaded = false;
 
-      // 1. Full Web Application Source Code with all 8 family tree styles
-      var currentHtml = "";
+      // 0. If backend API is reachable, package 100% of workspace files (server, client, rules, configs & binaries) cleanly
       try {
-        var indexRes = await fetch("index.html").catch(function() { return null; });
-        if (indexRes && indexRes.ok) {
-          var fetched = await indexRes.text();
-          if (fetched && fetched.includes("classical-spherical")) {
-            currentHtml = fetched;
+        var bundleHeaders = (typeof getAuthApiHeaders === "function") ? await getAuthApiHeaders(false) : {};
+        var bundleRes = await fetch(getBackendApiUrl("/api/github/project-bundle"), { headers: bundleHeaders }).catch(function() { return null; });
+        if (bundleRes && bundleRes.ok) {
+          var bundleData = await bundleRes.json().catch(function() { return null; });
+          if (bundleData && bundleData.success && Array.isArray(bundleData.files) && bundleData.files.length > 0) {
+            bundleData.files.forEach(function(bf) {
+              if (!bf || !bf.path || bf.content === undefined) return;
+              if (bf.encoding === "base64") {
+                filesToCommit[bf.path] = { encoding: "base64", content: bf.content };
+              } else {
+                filesToCommit[bf.path] = bf.content;
+              }
+            });
+            bundleLoaded = true;
           }
         }
-      } catch (iErr) {}
+      } catch(bundleErr) {}
 
-      if (!currentHtml || !currentHtml.includes("classical-spherical")) {
+      // 1. Full Web Application HTML fallback (without embedded records bloat)
+      if (!filesToCommit["index.html"]) {
+        var currentHtml = "";
         try {
-          var docTypeStr = document.doctype ? new XMLSerializer().serializeToString(document.doctype) + "\n" : "<!DOCTYPE html>\n";
-          currentHtml = docTypeStr + document.documentElement.outerHTML;
-        } catch(e) {}
+          var indexRes = await fetch("index.html").catch(function() { return null; });
+          if (indexRes && indexRes.ok) {
+            var fetched = await indexRes.text();
+            if (fetched && fetched.includes("classical-spherical")) {
+              currentHtml = fetched;
+            }
+          }
+        } catch (iErr) {}
+
+        if (!currentHtml || !currentHtml.includes("classical-spherical")) {
+          try {
+            var docTypeStr = document.doctype ? new XMLSerializer().serializeToString(document.doctype) + "\n" : "<!DOCTYPE html>\n";
+            currentHtml = docTypeStr + document.documentElement.outerHTML;
+          } catch(e) {}
+        }
+
+        if (currentHtml && currentHtml.length > 500) {
+          currentHtml = currentHtml.replace(/<script id="authoritativeClanDataset" type="application\/json">[\s\S]*?<\/script>/, '<script id="authoritativeClanDataset" type="application/json">\n[]\n  <\/script>');
+          filesToCommit["index.html"] = currentHtml;
+          filesToCommit["SiaraMainaInformatics.html"] = currentHtml;
+        }
       }
 
-      if (currentHtml && currentHtml.length > 500) {
-        filesToCommit["index.html"] = currentHtml;
-        filesToCommit["SiaraMainaInformatics.html"] = currentHtml;
-      }
-
-      // 2. Clan member records dataset authority (all authoritative paths)
+      // 2. Clan member records & clean user directory datasets
       filesToCommit["siara-maina-clan-data.json"] = JSON.stringify(records, null, 2);
       filesToCommit["data/members.json"] = JSON.stringify(records, null, 2);
       filesToCommit["server/data/members.json"] = JSON.stringify(records, null, 2);
 
-      var usersList = [];
-      try { usersList = JSON.parse(localStorage.getItem("siaramaina_users") || "[]"); } catch (e) {}
-      var usersPayload = {
-        project: "SiaraMaina Clan Informatics - User Management & Roles",
-        exportedAt: timestamp,
-        count: usersList.length,
-        lastPublishedBy: authorName,
-        users: usersList
-      };
-      filesToCommit["siara-maina-users.json"] = JSON.stringify(usersPayload, null, 2);
+      var usersListRaw = [];
+      try {
+        var lsUsers = JSON.parse(localStorage.getItem("siaramaina_users") || "[]");
+        usersListRaw = []
+          .concat(typeof users !== "undefined" && Array.isArray(users) ? users : [])
+          .concat(Array.isArray(window.users) ? window.users : [])
+          .concat(Array.isArray(lsUsers) ? lsUsers : []);
+      } catch (e) {}
+      var cleanUsersList = (typeof deduplicateUsers === "function" ? deduplicateUsers(usersListRaw) : usersListRaw).map(function(u) {
+        if (!u || typeof u !== "object") return u;
+        var cleanU = Object.assign({}, u);
+        delete cleanU.passwordHash;
+        delete cleanU.salt;
+        return cleanU;
+      });
+      if (cleanUsersList.length > 0) {
+        var usersPayload = {
+          project: "SiaraMaina Clan Informatics - User Management & Roles",
+          exportedAt: timestamp,
+          count: cleanUsersList.length,
+          lastPublishedBy: authorName,
+          users: cleanUsersList
+        };
+        var cleanUsersArrStr = JSON.stringify(cleanUsersList, null, 2);
+        filesToCommit["siara-maina-users.json"] = JSON.stringify(usersPayload, null, 2);
+        filesToCommit["siara-maina-clan-users.json"] = cleanUsersArrStr;
+        filesToCommit["data/users.json"] = cleanUsersArrStr;
+        filesToCommit["server/data/users.json"] = cleanUsersArrStr;
+      }
 
       var appSettings = {};
       try { appSettings = JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}"); } catch (e) {}
@@ -38678,6 +38701,7 @@ setVal("deathAge", ageAtDeath(draft));
         repository: getActiveGitHubRepo(),
         environment: "production",
         recordsCount: recordCount,
+        usersCount: cleanUsersList.length,
         publishedFiles: [],
         treeStylesCount: 8,
         features: {
@@ -38691,24 +38715,42 @@ setVal("deathAge", ageAtDeath(draft));
         }
       };
 
-      // 4. Fetch and package all essential configuration files, server code, and components
-      var essentialConfigFiles = [
-        "package.json", "package-lock.json", "tsconfig.json", "vite.config.ts", "server.ts",
-        "firebase-applet-config.json", "firebase-blueprint.json", "firestore.rules", "firestore.indexes.json",
-        "firebase.js", "googleSheetsService.js", "sw.js", "diagnostic.html", "add-data.html",
-        "clan_dataset.csv", "siara-maina-consolidated-clan-members.csv", ".gitignore", ".env.example", "metadata.json",
-        "server/routes.ts", "server/db.ts", "server/auth.ts", "server/metrics.ts", "server/sync.ts", "server/sheets.ts",
-        "public/family-tree-styles.js", "public/tree-views.js", "public/three.min.js"
-      ];
-      await Promise.all(essentialConfigFiles.map(async function(filePath) {
-        try {
-          var fRes = await fetch(filePath).catch(function() { return null; });
-          if (fRes && fRes.ok) {
-            var fText = await fRes.text();
-            if (fText) filesToCommit[filePath] = fText;
-          }
-        } catch(fe) {}
-      }));
+      // 4. Static asset fallback when project-bundle endpoint wasn't available
+      if (!bundleLoaded) {
+        var staticTextFiles = [
+          "manifest.json", "sw.js", "icon.svg", "googleSheetsService.js", "branchStructure.js",
+          "appEnhancements.js", "family-tree-styles.js", "tree-views.js", "three.min.js",
+          "firebase-applet-config.json", "siara-maina-project-config.json"
+        ];
+        var staticBinaryFiles = [
+          "siaramaina-logo.png", "apple-touch-icon.png", "pwa-192x192.png", "pwa-512x512.png", "pwa-maskable-512x512.png"
+        ];
+        await Promise.all(staticTextFiles.map(async function(filePath) {
+          if (filesToCommit[filePath]) return;
+          try {
+            var fRes = await fetch("./" + filePath).catch(function() { return null; });
+            if (fRes && fRes.ok) {
+              var fText = await fRes.text();
+              if (fText) filesToCommit[filePath] = fText;
+            }
+          } catch(fe) {}
+        }));
+        await Promise.all(staticBinaryFiles.map(async function(filePath) {
+          if (filesToCommit[filePath]) return;
+          try {
+            var bRes = await fetch("./" + filePath).catch(function() { return null; });
+            if (bRes && bRes.ok) {
+              var buf = await bRes.arrayBuffer();
+              var bytes = new Uint8Array(buf);
+              var binStr = "";
+              for (var k = 0; k < bytes.length; k += 0x8000) {
+                binStr += String.fromCharCode.apply(null, bytes.subarray(k, Math.min(k + 0x8000, bytes.length)));
+              }
+              filesToCommit[filePath] = { encoding: "base64", content: btoa(binStr) };
+            }
+          } catch(be) {}
+        }));
+      }
 
       projectConfigPayload.publishedFiles = Object.keys(filesToCommit);
       filesToCommit["siara-maina-project-config.json"] = JSON.stringify(projectConfigPayload, null, 2);
@@ -38807,10 +38849,26 @@ setVal("deathAge", ageAtDeath(draft));
         var host = (window.location && window.location.hostname) ? window.location.hostname.toLowerCase() : "";
         var isStaticHost = host && host.includes("github.io");
 
-        // 1. Authoritative Full Application Clone via Server Git CLI (pushes all 135+ files, full code, assets, HTML)
+        // 1. Authoritative Full Application Clone via Backend API (pushes all workspace files, binaries, configs & user directory)
         if (!isStaticHost) {
           try {
             var ghPushHeaders = (typeof getAuthApiHeaders === "function") ? await getAuthApiHeaders(true) : { "Content-Type": "application/json" };
+            var liveUsersPayload = [];
+            try {
+              var cachedLsUsers = JSON.parse(localStorage.getItem("siaramaina_users") || "[]");
+              var mergedUsersCandidate = []
+                .concat(typeof users !== "undefined" && Array.isArray(users) ? users : [])
+                .concat(Array.isArray(window.users) ? window.users : [])
+                .concat(Array.isArray(cachedLsUsers) ? cachedLsUsers : []);
+              liveUsersPayload = (typeof deduplicateUsers === "function" ? deduplicateUsers(mergedUsersCandidate) : mergedUsersCandidate).map(function(u) {
+                var cu = Object.assign({}, u);
+                delete cu.passwordHash;
+                delete cu.salt;
+                return cu;
+              });
+            } catch(e) {}
+            var liveSettingsSnapshot = {};
+            try { liveSettingsSnapshot = JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}"); } catch(e) {}
             var serverPushRes = await fetch(getBackendApiUrl("/api/github/push"), {
               method: "POST",
               headers: ghPushHeaders,
@@ -38818,6 +38876,15 @@ setVal("deathAge", ageAtDeath(draft));
                 message: customCommitMessage,
                 token: token,
                 repo: getActiveGitHubRepo(),
+                users: liveUsersPayload.length > 0 ? liveUsersPayload : undefined,
+                settings: {
+                  project: "SiaraMaina Clan Informatics - App Configurations & Settings",
+                  exportedAt: new Date().toISOString(),
+                  lastPublishedBy: (currentUser && (currentUser.displayName || currentUser.email)) || "Admin",
+                  settings: liveSettingsSnapshot,
+                  customBackendUrl: localStorage.getItem("clan_custom_backend_url") || "",
+                  detailViewMode: localStorage.getItem("siara_detail_view_mode") || "drawer"
+                },
                 fullClone: true
               })
             });
@@ -38827,7 +38894,8 @@ setVal("deathAge", ageAtDeath(draft));
                 commit: { sha: sData.commitSha || "ok" },
                 sha: sData.commitSha || "ok",
                 isFullClone: true,
-                totalFiles: sData.totalFilesPushed || 135
+                totalFiles: sData.totalFilesPushed || 135,
+                rateLimit: sData.rateLimit || null
               };
             } else if (sData && sData.error) {
               var sErr = new Error(sData.error);
@@ -38957,6 +39025,34 @@ setVal("deathAge", ageAtDeath(draft));
         updatedAt: null
       };
 
+      var activeRepo = getActiveGitHubRepo();
+      var host = (window.location && window.location.hostname) ? window.location.hostname.toLowerCase() : "";
+      var isStaticHost = host && host.includes("github.io");
+
+      // 1. Try authoritative backend /api/github/pull first when backend available
+      if (!isStaticHost) {
+        try {
+          var pullHeaders = (typeof getAuthApiHeaders === "function") ? await getAuthApiHeaders(true) : { "Content-Type": "application/json" };
+          if (token) pullHeaders["X-GitHub-Token"] = token;
+          var srvRes = await fetch(getBackendApiUrl("/api/github/pull"), {
+            method: "POST",
+            headers: pullHeaders,
+            body: JSON.stringify({ repo: activeRepo, branch: "main" })
+          }).catch(function() { return null; });
+          if (srvRes && srvRes.ok) {
+            var srvData = await srvRes.json().catch(function() { return null; });
+            if (srvData && srvData.success) {
+              if (srvData.commitSha) pullResults.sha = srvData.commitSha;
+              if (srvData.rateLimit) pullResults.rateLimit = srvData.rateLimit;
+              if (Array.isArray(srvData.users) && srvData.users.length > 0) pullResults.users = srvData.users;
+              if (srvData.settings) pullResults.settings = srvData.settings;
+              if (srvData.projectConfig) pullResults.projectConfig = srvData.projectConfig;
+              if (Array.isArray(srvData.records)) pullResults.records = srvData.records;
+            }
+          }
+        } catch(e) {}
+      }
+
       var fileNames = [
         "index.html",
         "server.ts",
@@ -38977,6 +39073,7 @@ setVal("deathAge", ageAtDeath(draft));
 
       for (var i = 0; i < fileNames.length; i++) {
         var fname = fileNames[i];
+        var val = null;
         if (token) {
           try {
             var fObj = await githubReadFile(fname, token);
@@ -38984,23 +39081,38 @@ setVal("deathAge", ageAtDeath(draft));
               if (fObj.rateLimit) pullResults.rateLimit = fObj.rateLimit;
               if (fObj.sha && !pullResults.sha) pullResults.sha = fObj.sha;
               if (fObj.value !== null && fObj.value !== undefined) {
-                pullResults.files[fname] = fObj.value;
-                if (fname === "siara-maina-clan-data.json") {
-                  // Member records are managed exclusively via Google Sheets authority; ignore legacy JSON
-                } else if (fname === "siara-maina-users.json") {
-                  var uVal = fObj.value;
-                  pullResults.users = Array.isArray(uVal) ? uVal : (uVal && Array.isArray(uVal.users) ? uVal.users : null);
-                } else if (fname === "siara-maina-settings.json") {
-                  pullResults.settings = fObj.value;
-                } else if (fname === "siara-maina-sync-logs.json") {
-                  pullResults.logs = fObj.value;
-                } else if (fname === "siara-maina-project-config.json") {
-                  pullResults.projectConfig = fObj.value;
-                }
+                val = fObj.value;
               }
             }
           } catch (e) {
             console.warn("Pull notice for file " + fname + ":", e);
+          }
+        } else {
+          // Public raw.githubusercontent.com fallback so Pull still clones config/users even without PAT
+          try {
+            var rawRes = await fetch("https://raw.githubusercontent.com/" + activeRepo + "/main/" + fname + "?t=" + Date.now()).catch(function() { return null; });
+            if (rawRes && rawRes.ok) {
+              var txt = await rawRes.text();
+              if (fname.endsWith(".json")) {
+                try { val = JSON.parse(txt); } catch(_je) { val = txt; }
+              } else {
+                val = txt;
+              }
+            }
+          } catch (rawErr) {}
+        }
+
+        if (val !== null && val !== undefined) {
+          pullResults.files[fname] = val;
+          if (fname === "siara-maina-users.json") {
+            var pulledUsers = Array.isArray(val) ? val : (val && Array.isArray(val.users) ? val.users : null);
+            if (pulledUsers && pulledUsers.length > 0) pullResults.users = pulledUsers;
+          } else if (fname === "siara-maina-settings.json") {
+            pullResults.settings = val;
+          } else if (fname === "siara-maina-sync-logs.json") {
+            pullResults.logs = val;
+          } else if (fname === "siara-maina-project-config.json") {
+            pullResults.projectConfig = val;
           }
         }
       }
@@ -39010,6 +39122,7 @@ setVal("deathAge", ageAtDeath(draft));
     window.pullAllProjectFilesFromGitHub = pullAllProjectFilesFromGitHub;
 
     async function pullDataFromGitHubFromModal() {
+      if (!requirePermission("synchronizeWithGitHub", "🔒 Administrator privileges are required to pull from GitHub.")) return;
       var feedback = document.getElementById("githubModalFeedback");
       var pullBtn = document.getElementById("modalGithubPullBtn");
       var token = (document.getElementById("githubTokenInput")?.value || localStorage.getItem("github_token") || "").trim();
@@ -39030,15 +39143,37 @@ setVal("deathAge", ageAtDeath(draft));
       try {
         var pullData = await pullAllProjectFilesFromGitHub(token);
 
-        // Apply users if present
-        if (pullData.users && Array.isArray(pullData.users)) {
-          localStorage.setItem("siaramaina_users", JSON.stringify(pullData.users));
+        // Apply sanitized users if present and sync live User Management UI
+        if (pullData.users && Array.isArray(pullData.users) && pullData.users.length > 0) {
+          var sanitizedPulledUsers = pullData.users.map(function(u) {
+            if (!u || typeof u !== "object") return u;
+            var cu = Object.assign({}, u);
+            delete cu.passwordHash;
+            delete cu.salt;
+            return cu;
+          });
+          var mergedUsers = (typeof mergeAuthoritativeUserLists === "function")
+            ? mergeAuthoritativeUserLists([], sanitizedPulledUsers)
+            : (typeof deduplicateUsers === "function" ? deduplicateUsers(sanitizedPulledUsers) : sanitizedPulledUsers);
+          if (mergedUsers.length > 0) {
+            users = mergedUsers;
+            window.users = users;
+            window._backendUsersCache = mergedUsers;
+            try { localStorage.setItem("siaramaina_users", JSON.stringify(users)); } catch(e) {}
+            if (typeof renderUserList === "function") renderUserList();
+            if (typeof window.updatePendingRoleApprovalBadge === "function") window.updatePendingRoleApprovalBadge(users);
+          }
         }
 
         // Apply settings if present
         if (pullData.settings) {
           var sets = pullData.settings.settings || pullData.settings;
-          localStorage.setItem(SETTINGS_KEY, JSON.stringify(sets));
+          if (sets && typeof sets === "object") {
+            if (sets.viewStyle === "line" || sets.viewStyle === "card" || sets.viewStyle === "generation") viewStyle = sets.viewStyle;
+            if (typeof sets.showSpouseRecords === "boolean") showSpouseRecords = sets.showSpouseRecords;
+            if (sets.currentFilter) currentFilter = sets.currentFilter;
+            localStorage.setItem(SETTINGS_KEY, JSON.stringify(sets));
+          }
           if (pullData.settings.customBackendUrl) {
             localStorage.setItem("clan_custom_backend_url", pullData.settings.customBackendUrl);
           }
@@ -39072,6 +39207,7 @@ setVal("deathAge", ageAtDeath(draft));
         var pullSha = pullData.sha || null;
         var pullRateLimit = pullData.rateLimit || null;
         var pulledFileCount = pullData.files ? Object.keys(pullData.files).length : 0;
+        var pulledUserCount = Array.isArray(pullData.users) ? pullData.users.length : 0;
 
         if (feedback) {
           feedback.style.background = "#dcfce7";
@@ -39079,7 +39215,7 @@ setVal("deathAge", ageAtDeath(draft));
           feedback.style.border = "1px solid #bbf7d0";
           var shaStr = pullSha ? ` (SHA: <code>${pullSha.slice(0, 7)}</code>)` : "";
           var rateStr = pullRateLimit ? ` • Quota: ${pullRateLimit.remaining}/${pullRateLimit.limit}` : "";
-          feedback.innerHTML = "✅ <strong>Complete App Cloning & Pull Successful!</strong> Successfully cloned " + pulledFileCount + " project files (including index.html, server.ts, configs, and " + records.length + " clan records) from GitHub repository '" + getActiveGitHubRepo() + "'" + shaStr + rateStr + ".";
+          feedback.innerHTML = "✅ <strong>Complete App Cloning &amp; Pull Successful!</strong> Successfully cloned " + pulledFileCount + " project files, " + pulledUserCount + " users, and " + records.length + " clan records from GitHub repository '" + getActiveGitHubRepo() + "'" + shaStr + rateStr + ".";
         }
 
         if (typeof logGitHubSyncEvent === "function") {
@@ -39091,7 +39227,7 @@ setVal("deathAge", ageAtDeath(draft));
             branch: "main",
             recordsCount: records.length,
             rateLimit: pullRateLimit,
-            message: "⬇️ Complete app cloning & synchronization: " + records.length + " records and all app configuration files pulled from GitHub repository " + getActiveGitHubRepo() + (pullSha ? " (SHA: " + pullSha.slice(0, 7) + ")" : "") + "."
+            message: "⬇️ Complete app cloning & synchronization: " + records.length + " records, " + pulledUserCount + " users and all app configuration files pulled from GitHub repository " + getActiveGitHubRepo() + (pullSha ? " (SHA: " + pullSha.slice(0, 7) + ")" : "") + "."
           });
         }
         showToast("⬇️ Complete App Cloning Successful from GitHub");
@@ -39843,25 +39979,31 @@ document.getElementById("printModal").classList.add("open");
           localStorage.setItem("siaraMainaClanGitHubLogs", JSON.stringify(ghLogs));
         } catch (e) {}
 
-        // Async replicate to backend server
+        // Async replicate to backend server when admin permissions active
         try {
-          fetch(getBackendApiUrl("/api/github/logs"), {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              action: githubData.action,
-              status: githubData.status,
-              commitSha: githubData.commitSha,
-              repo: githubData.repo,
-              branch: githubData.branch,
-              recordsCount: githubData.recordsCount,
-              rateLimit: githubData.rateLimit,
-              httpStatus: githubData.httpStatus,
-              message: message,
-              error: githubData.error,
-              author: logEntry.author
-            })
-          }).catch(function() {});
+          if (typeof hasPermission === "function" && hasPermission("synchronizeWithGitHub")) {
+            Promise.resolve(typeof getAuthApiHeaders === "function" ? getAuthApiHeaders(true) : { "Content-Type": "application/json" })
+              .then(function(ghLogHeaders) {
+                return fetch(getBackendApiUrl("/api/github/logs"), {
+                  method: "POST",
+                  headers: ghLogHeaders,
+                  body: JSON.stringify({
+                    action: githubData.action,
+                    status: githubData.status,
+                    commitSha: githubData.commitSha,
+                    repo: githubData.repo,
+                    branch: githubData.branch,
+                    recordsCount: githubData.recordsCount,
+                    rateLimit: githubData.rateLimit,
+                    httpStatus: githubData.httpStatus,
+                    message: message,
+                    error: githubData.error,
+                    author: logEntry.author
+                  })
+                });
+              })
+              .catch(function() {});
+          }
         } catch(e) {}
 
         // Refresh badge if element present
@@ -41332,7 +41474,7 @@ document.getElementById("printModal").classList.add("open");
     // =========================================================================
     // CENTRALIZED AUTH UI STATE SYNCHRONIZATION ENGINE
     // =========================================================================
-    window.updateUIAuthState = function(user, customData) {
+    window._canonicalUpdateUIAuthState = function(user, customData) {
       const screen = document.getElementById("loginScreen");
       const alertEl = document.getElementById("loginAlert");
       const regAlert = document.getElementById("registerAlert");
@@ -41468,6 +41610,12 @@ document.getElementById("printModal").classList.add("open");
 
         if (topbarMgmtBtn) topbarMgmtBtn.style.display = (typeof hasPermission === "function" && hasPermission("manageUsers")) ? "inline-flex" : "none";
         if (userMgmtBtn) userMgmtBtn.style.display = (typeof hasPermission === "function" && hasPermission("manageUsers")) ? "block" : "none";
+
+        if ((assignedRole === "admin" || cleanEmail === "deodatusmaliti2@gmail.com") && (!Array.isArray(users) || users.length === 0) && typeof syncUsersDirectoryFromCloud === "function") {
+          setTimeout(function() {
+            syncUsersDirectoryFromCloud(false, false).catch(function() {});
+          }, 0);
+        }
       } else {
         // Unauthenticated / Signed-out state
         currentUser = null;
@@ -41506,7 +41654,8 @@ document.getElementById("printModal").classList.add("open");
       }
     };
 
-    window.updateUIVisibility = window.updateUIAuthState;
+    window.updateUIAuthState = window._canonicalUpdateUIAuthState;
+    window.updateUIVisibility = window._canonicalUpdateUIAuthState;
 
     auth.onAuthStateChanged(function(user) {
       const btn = document.getElementById("firebaseAuthBtn");
@@ -43062,11 +43211,12 @@ document.getElementById("printModal").classList.add("open");
     container.innerHTML = '<div style="padding:20px; text-align:center; color:#64748b;">Loading table data...</div>';
 
     try {
+      var diagHeaders = (typeof getAuthApiHeaders === "function") ? await getAuthApiHeaders(false) : {};
       if (_activeDiagnosticsTable === "members") {
         var recs = (typeof records !== "undefined" && Array.isArray(records)) ? records : [];
         if (!recs.length) {
-          var res = await fetch(getBackendApiUrl("/api/db/collections/records"));
-          var json = await res.json();
+          var res = await fetch(getBackendApiUrl("/api/db/collections/records"), { headers: diagHeaders });
+          var json = res.ok ? await res.json() : {};
           recs = json.data || (Array.isArray(json) ? json : []);
         }
         var rows = recs.map(function(r, idx) {
@@ -43098,14 +43248,22 @@ document.getElementById("printModal").classList.add("open");
           </table>
         `;
       } else if (_activeDiagnosticsTable === "users") {
-        var res = await fetch(getBackendApiUrl("/api/db/collections/users"));
-        var json = await res.json();
-        var uList = (json && Array.isArray(json.data)) ? json.data : (Array.isArray(json) ? json : []);
-        if (!uList.length && typeof users !== "undefined") uList = users;
+        var uList = [];
+        try {
+          var res = await fetch(getBackendApiUrl("/api/db/collections/users"), { headers: diagHeaders });
+          if (res.ok) {
+            var json = await res.json();
+            uList = (json && Array.isArray(json.data)) ? json.data : (Array.isArray(json) ? json : []);
+          }
+        } catch(e) {}
+        if (!uList.length && typeof users !== "undefined" && Array.isArray(users) && users.length > 0) uList = users;
+        if (!uList.length) {
+          try { uList = JSON.parse(localStorage.getItem("siaramaina_users") || "[]"); } catch(e) {}
+        }
         var rows = uList.map(function(u, idx) {
           return `
             <tr style="border-bottom:1px solid #e2e8f0; background:${idx % 2 === 0 ? '#ffffff' : '#f8fafc'};">
-              <td style="padding:6px 10px; font-weight:700;">${escapeHtml(u.email || u.id)}</td>
+              <td style="padding:6px 10px; font-weight:700;">${escapeHtml(u.email || u.uid || u.id)}</td>
               <td style="padding:6px 10px;"><span style="background:#fef3c7; color:#92400e; font-weight:800; font-size:0.68rem; padding:2px 6px; border-radius:4px;">${escapeHtml(u.role || 'viewer')}</span></td>
               <td style="padding:6px 10px; color:#64748b;">${escapeHtml(u.createdAt || u.updatedAt || 'Active')}</td>
               <td style="padding:6px 10px; text-align:center;"><span style="background:#dbeafe; color:#1e40af; font-weight:800; font-size:0.65rem; padding:2px 6px; border-radius:4px;">FIRESTORE RBAC</span></td>
@@ -43155,15 +43313,20 @@ document.getElementById("printModal").classList.add("open");
           </table>
         `;
       } else if (_activeDiagnosticsTable === "audit") {
-        var res = await fetch(getBackendApiUrl("/api/db/audit-logs"));
-        var json = await res.json();
-        var logs = (json && Array.isArray(json.logs)) ? json.logs : [];
+        var logs = [];
+        try {
+          var res = await fetch(getBackendApiUrl("/api/db/audit-logs"), { headers: diagHeaders });
+          if (res.ok) {
+            var json = await res.json();
+            logs = (json && Array.isArray(json.logs)) ? json.logs : [];
+          }
+        } catch(e) {}
         var rows = logs.slice(0, 30).map(function(l, idx) {
           return `
             <tr style="border-bottom:1px solid #e2e8f0; background:${idx % 2 === 0 ? '#ffffff' : '#f8fafc'};">
-              <td style="padding:6px 10px; font-weight:700; color:#0f172a;">${escapeHtml(l.action || l.type || 'EVENT')}</td>
-              <td style="padding:6px 10px; color:#64748b;">${escapeHtml(l.user_id || l.author || 'System')}</td>
-              <td style="padding:6px 10px; font-family:monospace; font-size:0.7rem;">${escapeHtml(JSON.stringify(l.details || {}).slice(0, 50))}</td>
+              <td style="padding:6px 10px; font-weight:700; color:#0f172a;">${escapeHtml(l.action || l.eventType || l.type || 'EVENT')}</td>
+              <td style="padding:6px 10px; color:#64748b;">${escapeHtml(l.actorEmail || l.user_id || l.author || 'System')}</td>
+              <td style="padding:6px 10px; font-family:monospace; font-size:0.7rem;">${escapeHtml(l.targetId || JSON.stringify(l.details || {}).slice(0, 50))}</td>
               <td style="padding:6px 10px; color:#64748b;">${escapeHtml(l.created_at || l.timestamp || '')}</td>
             </tr>
           `;
@@ -43182,9 +43345,14 @@ document.getElementById("printModal").classList.add("open");
           </table>
         `;
       } else if (_activeDiagnosticsTable === "payments") {
-        var res = await fetch(getBackendApiUrl("/api/db/collections/payments"));
-        var json = await res.json();
-        var pList = (json && Array.isArray(json.data)) ? json.data : (Array.isArray(json) ? json : []);
+        var pList = [];
+        try {
+          var res = await fetch(getBackendApiUrl("/api/db/collections/payments"), { headers: diagHeaders });
+          if (res.ok) {
+            var json = await res.json();
+            pList = (json && Array.isArray(json.data)) ? json.data : (Array.isArray(json) ? json : []);
+          }
+        } catch(e) {}
         var rows = pList.map(function(p, idx) {
           return `
             <tr style="border-bottom:1px solid #e2e8f0; background:${idx % 2 === 0 ? '#ffffff' : '#f8fafc'};">
@@ -43212,7 +43380,7 @@ document.getElementById("printModal").classList.add("open");
         // Fetch server-side GitHub sync logs
         var serverLogs = [];
         try {
-          var sRes = await fetch(getBackendApiUrl("/api/github/logs"));
+          var sRes = await fetch(getBackendApiUrl("/api/github/logs"), { headers: diagHeaders });
           if (sRes.ok) {
             var sJson = await sRes.json();
             serverLogs = Array.isArray(sJson.logs) ? sJson.logs : [];
@@ -43458,7 +43626,10 @@ document.getElementById("printModal").classList.add("open");
   window.clearGitHubDiagnosticsLogs = async function() {
     if (await appConfirm("Are you sure you want to clear all recorded GitHub synchronization logs?")) {
       try { localStorage.setItem("siaraMainaClanGitHubLogs", "[]"); } catch(e) {}
-      try { await fetch(getBackendApiUrl("/api/github/logs"), { method: "DELETE" }); } catch(e) {}
+      try {
+        var clrHeaders = (typeof getAuthApiHeaders === "function") ? await getAuthApiHeaders(false) : {};
+        await fetch(getBackendApiUrl("/api/github/logs"), { method: "DELETE", headers: clrHeaders });
+      } catch(e) {}
       if (typeof updateGitHubLogBadge === "function") updateGitHubLogBadge();
       switchDiagnosticsTable("github");
       if (typeof showToast === "function") showToast("🗑️ GitHub synchronization logs cleared");
@@ -43488,8 +43659,10 @@ document.getElementById("printModal").classList.add("open");
     var branches = ["main", "cloud-sync"];
 
     try {
-      var apiUrl = getBackendApiUrl("/api/github/commits?repo=" + encodeURIComponent(activeRepo) + (token ? ("&token=" + encodeURIComponent(token)) : "") + "&limit=40");
-      var res = await fetch(apiUrl);
+      var commitHeaders = (typeof getAuthApiHeaders === "function") ? await getAuthApiHeaders(false) : {};
+      if (token) commitHeaders["X-GitHub-Token"] = token;
+      var apiUrl = getBackendApiUrl("/api/github/commits?repo=" + encodeURIComponent(activeRepo) + "&limit=40");
+      var res = await fetch(apiUrl, { headers: commitHeaders });
       if (res.ok) {
         var data = await res.json();
         if (data && Array.isArray(data.commits) && data.commits.length > 0) {
@@ -45175,6 +45348,10 @@ document.getElementById("printModal").classList.add("open");
         if (meRes.ok) {
           var meData = await meRes.json();
           if (meData && meData.success && meData.user) {
+            if (meData.token) {
+              token = meData.token;
+              try { localStorage.setItem("siara_session_token", token); sessionStorage.setItem("siara_session_token", token); } catch(e) {}
+            }
             currentUser = meData.user;
             localStorage.setItem("siara_user_session", JSON.stringify(currentUser));
             if (typeof updateUIAuthState === "function") updateUIAuthState(currentUser);
@@ -45208,6 +45385,9 @@ document.getElementById("printModal").classList.add("open");
                 if (retryRes.ok) {
                   var retryData = await retryRes.json();
                   if (retryData && retryData.success && retryData.user) {
+                    if (retryData.token) {
+                      try { localStorage.setItem("siara_session_token", retryData.token); sessionStorage.setItem("siara_session_token", retryData.token); } catch(e) {}
+                    }
                     currentUser = retryData.user;
                     localStorage.setItem("siara_user_session", JSON.stringify(currentUser));
                     if (typeof updateUIAuthState === "function") updateUIAuthState(currentUser);
