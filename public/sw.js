@@ -1,4 +1,4 @@
-const CACHE_VERSION = "siaramaina-pwa-v18";
+const CACHE_VERSION = "siaramaina-pwa-v19";
 const STATIC_CACHE = `${CACHE_VERSION}-static`;
 const DATA_CACHE = `${CACHE_VERSION}-data`;
 
@@ -8,7 +8,8 @@ const PRECACHE_URLS = [
   "./siaramaina-logo.png",
   "./branchStructure.js",
   "./googleSheetsService.js",
-  "./appEnhancements.js"
+  "./appEnhancements.js",
+  "./clanUxSuite.js"
 ];
 
 self.addEventListener("install", (event) => {

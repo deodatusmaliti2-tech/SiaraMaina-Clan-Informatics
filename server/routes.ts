@@ -1686,6 +1686,7 @@ function syncPublicRuntimeAssetsToRoot() {
     "siaramaina-logo.png",
     "branchStructure.js",
     "appEnhancements.js",
+    "clanUxSuite.js",
     "googleSheetsService.js",
     "family-tree-styles.js",
     "tree-views.js",

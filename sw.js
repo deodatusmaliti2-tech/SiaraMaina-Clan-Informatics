@@ -1,107 +1,168 @@
-/**
- * SiaraMaina Clan Informatics - Background Service Worker
- * 
- * Provides:
- * 1. Background sync & periodic sync verification between 'siaraMainaClan/records' and '/members'.
- * 2. Cross-tab message broadcasting for real-time synchronization state.
- * 3. Offline resilience for core shell assets.
- */
+const CACHE_VERSION = "siaramaina-pwa-v19";
+const STATIC_CACHE = `${CACHE_VERSION}-static`;
+const DATA_CACHE = `${CACHE_VERSION}-data`;
 
-const CACHE_NAME = 'siaramaina-v2.3-github-synced';
-const ASSETS_TO_CACHE = [
-  './',
-  './index.html',
-  './SiaraMainaInformatics.html',
-  './diagnostic.html',
-  './siara-maina-clan-data.json',
-  './siara-maina-users.json',
-  './firebase-applet-config.json'
+const PRECACHE_URLS = [
+  "./manifest.json",
+  "./icon.svg",
+  "./siaramaina-logo.png",
+  "./branchStructure.js",
+  "./googleSheetsService.js",
+  "./appEnhancements.js",
+  "./clanUxSuite.js"
 ];
 
-self.addEventListener('install', (event) => {
+self.addEventListener("install", (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => {
-      console.log('[ServiceWorker] Pre-caching static assets');
-      return cache.addAll(ASSETS_TO_CACHE).catch(err => {
-        console.warn('[ServiceWorker] Pre-cache partial warning:', err);
-      });
-    }).then(() => self.skipWaiting())
+    caches.open(STATIC_CACHE)
+      .then((cache) => Promise.allSettled(PRECACHE_URLS.map((url) => cache.add(url))))
+      .then(() => self.skipWaiting())
   );
 });
 
-self.addEventListener('activate', (event) => {
+self.addEventListener("activate", (event) => {
   event.waitUntil(
-    caches.keys().then((keyList) => {
-      return Promise.all(
-        keyList.map((key) => {
-          if (key !== CACHE_NAME) {
-            console.log('[ServiceWorker] Removing old cache:', key);
-            return caches.delete(key);
+    caches.keys().then((keys) =>
+      Promise.all(
+        keys
+          .filter((key) => key !== STATIC_CACHE && key !== DATA_CACHE)
+          .map((key) => caches.delete(key))
+      )
+    ).then(() => self.clients.claim())
+  );
+});
+
+self.addEventListener("message", (event) => {
+  if (event.data && event.data.type === "SKIP_WAITING") {
+    self.skipWaiting();
+  }
+});
+
+self.addEventListener("fetch", (event) => {
+  const req = event.request;
+  if (req.method !== "GET") return;
+
+  let url;
+  try {
+    url = new URL(req.url);
+  } catch (_e) {
+    return;
+  }
+
+  // Only handle same-origin requests
+  if (url.origin !== self.location.origin) return;
+
+  // NEVER intercept hosting proxy auth/cookie-check routes (e.g. /__cookie_check.html, /__auth/*)
+  if (
+    url.pathname.startsWith("/__") ||
+    url.pathname.includes("cookie_check") ||
+    url.search.includes("return_url=")
+  ) {
+    return;
+  }
+
+  // Never cache SSE streams, auth endpoints, admin endpoints, or backup downloads
+  if (
+    url.pathname.startsWith("/api/sync/stream") ||
+    url.pathname.startsWith("/api/auth/") ||
+    url.pathname.startsWith("/api/admin/") ||
+    url.pathname.startsWith("/api/db/") ||
+    url.pathname.startsWith("/api/users") ||
+    url.pathname.startsWith("/api/contact") ||
+    url.pathname.startsWith("/api/sheets/")
+  ) {
+    return;
+  }
+
+  // Network-first with offline cache fallback for public members dataset
+  // Only cache unauthenticated (Viewer-redacted) responses so role transitions never mix cached headers/PII
+  if (url.pathname === "/api/members") {
+    const hasAuthHeader = Boolean(req.headers.get("authorization") || req.headers.get("x-firebase-id-token"));
+    const isFreshQuery = url.searchParams.has("fresh");
+    event.respondWith(
+      fetch(req, { cache: "no-store" })
+        .then((networkRes) => {
+          if (!hasAuthHeader && networkRes && networkRes.ok && networkRes.status === 200 && !networkRes.redirected) {
+            const ct = (networkRes.headers.get("content-type") || "").toLowerCase();
+            if (ct.includes("application/json")) {
+              const copy = networkRes.clone();
+              caches.open(DATA_CACHE).then((cache) => cache.put("/api/members", copy)).catch(() => {});
+            }
           }
+          return networkRes;
         })
-      );
-    }).then(() => self.clients.claim())
-  );
-});
-
-// Periodic Background Sync API handler
-self.addEventListener('periodicsync', (event) => {
-  if (event.tag === 'verify-members-sync') {
-    console.log('[ServiceWorker] Received periodic background sync event: verify-members-sync');
-    event.waitUntil(notifyClientsToVerifyMembersSync());
+        .catch(() => (isFreshQuery ? Promise.reject(new Error("Offline during fresh fetch")) : caches.match("/api/members")))
+    );
+    return;
   }
-});
 
-// Broadcast periodic verification requests to all active browser windows/tabs
-async function notifyClientsToVerifyMembersSync(reason = 'periodic-timer') {
-  const allClients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
-  console.log(`[ServiceWorker] Broadcasting verification trigger to ${allClients.length} clients`);
-  
-  for (const client of allClients) {
-    client.postMessage({
-      type: 'VERIFY_MEMBERS_SYNC_TRIGGER',
-      reason,
-      timestamp: new Date().toISOString()
-    });
-  }
-}
+  // Skip any other /api/* requests so fresh server state is always returned
+  if (url.pathname.startsWith("/api/")) return;
 
-// Background timer inside active ServiceWorker worker scope
-let verificationIntervalId = null;
-function startWorkerVerificationInterval(intervalMs = 3 * 60 * 1000) { // every 3 minutes
-  if (verificationIntervalId) clearInterval(verificationIntervalId);
-  verificationIntervalId = setInterval(() => {
-    notifyClientsToVerifyMembersSync('service-worker-interval');
-  }, intervalMs);
-}
-
-// Message channel for client interaction
-self.addEventListener('message', (event) => {
-  if (!event.data) return;
-
-  switch (event.data.type) {
-    case 'START_PERIODIC_SYNC':
-      startWorkerVerificationInterval(event.data.intervalMs || 180000);
-      event.ports?.[0]?.postMessage({ status: 'started' });
-      break;
-
-    case 'TRIGGER_IMMEDIATE_SYNC_CHECK':
-      notifyClientsToVerifyMembersSync('manual-request');
-      event.ports?.[0]?.postMessage({ status: 'triggered' });
-      break;
-
-    case 'MEMBERS_SYNC_REPORT':
-      // Broadcast verified status to all other tabs
-      self.clients.matchAll({ type: 'window' }).then(clients => {
-        clients.forEach(c => {
-          if (c.id !== event.source?.id) {
-            c.postMessage({
-              type: 'MEMBERS_SYNC_STATUS_UPDATED',
-              data: event.data.payload
-            });
+  // Navigation requests: always bypass Safari HTTP disk cache to fetch fresh HTML when online;
+  // pass redirects straight through untouched; cache genuine 200 OK SiaraMaina app HTML for offline fallback
+  if (req.mode === "navigate") {
+    event.respondWith(
+      fetch(req, { cache: "no-store" })
+        .catch(() => fetch(req))
+        .then((networkRes) => {
+          if (
+            networkRes &&
+            networkRes.ok &&
+            networkRes.status === 200 &&
+            !networkRes.redirected &&
+            networkRes.type === "basic"
+          ) {
+            const copy = networkRes.clone();
+            copy.text().then((txt) => {
+              if (txt && txt.includes("SiaraMaina Clan Informatics")) {
+                caches.open(STATIC_CACHE).then((cache) => cache.put("./", networkRes.clone())).catch(() => {});
+              }
+            }).catch(() => {});
           }
-        });
-      });
-      break;
+          return networkRes;
+        })
+        .catch(async () => {
+          const cached = (await caches.match("./")) || (await caches.match("/"));
+          if (cached) return cached;
+          return new Response(
+            "<!DOCTYPE html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>SiaraMaina Offline</title></head><body style='font-family:system-ui,sans-serif;background:#064e3b;color:#fff;display:grid;place-items:center;min-height:100vh;margin:0;padding:24px;text-align:center;'><div><h1>SiaraMaina Clan Informatics</h1><p>You are currently offline. Reconnect to refresh the clan archive.</p></div></body></html>",
+            { headers: { "Content-Type": "text/html; charset=utf-8" } }
+          );
+        })
+    );
+    return;
   }
+
+  // Scripts & manifest: always network-first so iOS Safari / PWAs receive bug fixes immediately
+  if (url.pathname.endsWith(".js") || url.pathname.endsWith("/manifest.json")) {
+    event.respondWith(
+      fetch(req, { cache: "no-cache" })
+        .then((networkRes) => {
+          if (networkRes && networkRes.ok && networkRes.status === 200 && !networkRes.redirected && networkRes.type === "basic") {
+            const copy = networkRes.clone();
+            caches.open(STATIC_CACHE).then((cache) => cache.put(req, copy)).catch(() => {});
+          }
+          return networkRes;
+        })
+        .catch(() => caches.match(req))
+    );
+    return;
+  }
+
+  // Icons & images: stale-while-revalidate for crisp instant rendering
+  event.respondWith(
+    caches.match(req).then((cached) => {
+      const networkFetch = fetch(req)
+        .then((networkRes) => {
+          if (networkRes && networkRes.ok && networkRes.status === 200 && !networkRes.redirected && networkRes.type === "basic") {
+            const copy = networkRes.clone();
+            caches.open(STATIC_CACHE).then((cache) => cache.put(req, copy)).catch(() => {});
+          }
+          return networkRes;
+        })
+        .catch(() => cached);
+      return cached || networkFetch;
+    })
+  );
 });
