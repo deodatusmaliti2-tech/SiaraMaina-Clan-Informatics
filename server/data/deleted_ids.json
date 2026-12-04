@@ -211,64 +211,8 @@
     "firstName": "Brenda",
     "lastName": "Maliti",
     "nameKey": "brenda_maliti",
-    "deletedAt": "2026-12-02T18:32:13.035Z",
+    "deletedAt": "2026-12-04T06:57:43.431Z",
     "deletedBy": "google_sheets_sync",
-    "sheetConfirmedDeletedAt": "2026-12-02T18:32:13.225Z"
-  },
-  {
-    "id": "rec-1796148364414-oo83c",
-    "firstName": "FIRE",
-    "deletedAt": "2026-12-02T18:32:13.067Z",
-    "deletedBy": "google_sheets_sync",
-    "sheetConfirmedDeletedAt": "2026-12-02T18:32:13.225Z"
-  },
-  {
-    "id": "rec-1796168930587-kmn7b",
-    "firstName": "Night",
-    "deletedAt": "2026-12-02T18:32:13.087Z",
-    "deletedBy": "google_sheets_sync",
-    "sheetConfirmedDeletedAt": "2026-12-02T18:32:13.225Z"
-  },
-  {
-    "id": "rec-1796169358926-c2vip",
-    "firstName": "Response",
-    "deletedAt": "2026-12-02T18:32:13.109Z",
-    "deletedBy": "google_sheets_sync",
-    "sheetConfirmedDeletedAt": "2026-12-02T18:32:13.225Z"
-  },
-  {
-    "id": "rec-1796146920565-or1ku",
-    "firstName": "PAUSE FIREBASE",
-    "deletedAt": "2026-12-02T18:32:13.134Z",
-    "deletedBy": "google_sheets_sync",
-    "sheetConfirmedDeletedAt": "2026-12-02T18:32:13.225Z"
-  },
-  {
-    "id": "rec-1796147078331-vx5ed",
-    "firstName": "PAUSE FIREBASE1",
-    "deletedAt": "2026-12-02T18:32:13.154Z",
-    "deletedBy": "google_sheets_sync",
-    "sheetConfirmedDeletedAt": "2026-12-02T18:32:13.225Z"
-  },
-  {
-    "id": "rec-1796200627890-6jblp",
-    "firstName": "Thanks",
-    "deletedAt": "2026-12-02T18:32:13.172Z",
-    "deletedBy": "google_sheets_sync",
-    "sheetConfirmedDeletedAt": "2026-12-02T18:32:13.225Z"
-  },
-  {
-    "id": "rec-1796200664594-bn9bz",
-    "firstName": "Okay",
-    "deletedAt": "2026-12-02T18:32:13.189Z",
-    "deletedBy": "google_sheets_sync",
-    "sheetConfirmedDeletedAt": "2026-12-02T18:32:13.225Z"
-  },
-  {
-    "id": "rec-1796201390128-r3hkx",
-    "firstName": "help",
-    "deletedAt": "2026-12-02T18:32:13.210Z",
-    "deletedBy": "google_sheets_sync",
-    "sheetConfirmedDeletedAt": "2026-12-02T18:32:13.225Z"
+    "sheetConfirmedDeletedAt": "2026-12-04T06:57:43.444Z"
   }
 ]

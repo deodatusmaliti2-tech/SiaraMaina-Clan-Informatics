@@ -691,12 +691,21 @@ export const dbEngine = {
                   }
                 }
               }
-              const winner = pickNewerMemberRecord(existingLocal, item);
+              let winner = pickNewerMemberRecord(existingLocal, item);
               if (winner === item && existingLocal) {
                 const localMs = parseRecordTimestampMs(existingLocal);
                 const remoteMs = parseRecordTimestampMs(item);
-                // If Cloud Firestore has a genuinely newer edit from another host/browser, mirror it to Google Sheets too
-                if (remoteMs > localMs + 2000) {
+                const remoteActor = String((item as any).updatedBy || (item as any).lastModifiedBy || "").toLowerCase().trim();
+                const remoteIsSystemOrReconcile = !remoteActor || remoteActor === "server_autosync" || remoteActor === "google_sheets_sync" || remoteActor === "google_sheets_autosync" || remoteActor === "firestore_sheet_reconcile";
+                const sheetHasParentLostInFs = Boolean(
+                  useSheetAuthority &&
+                  ((existingLocal.fatherId && !item.fatherId) || (existingLocal.motherId && !item.motherId))
+                );
+                if (sheetHasParentLostInFs && (remoteIsSystemOrReconcile || remoteMs <= localMs + 5000)) {
+                  winner = existingLocal;
+                  markPendingReconcile("firestore", "upsert", existingLocal.id || mId);
+                } else if (remoteMs > localMs + 2000) {
+                  // If Cloud Firestore has a genuinely newer edit from another host/browser, mirror it to Google Sheets too
                   const compareKeys = [
                     "firstName", "middleName", "lastName", "clanMemberNumber", "branchType", "sex",
                     "honorific", "dob", "birthPeriod", "placeOfBirth", "dod", "deathAge", "causeOfDeath",
