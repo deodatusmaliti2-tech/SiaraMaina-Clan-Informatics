@@ -4250,7 +4250,7 @@
       margin: 0 !important;
       padding: 0 !important;
     }
-    main{padding:28px 0 50px}
+    main{padding:8px 0 36px}
     body.viewing-tree main {
       padding: 0 !important;
       margin: 0 !important;
@@ -4263,8 +4263,13 @@
     #cataloguePage.catalogue-list-only > .metrics,
     #cataloguePage.catalogue-list-only > #upcomingBirthdaysSection,
     #cataloguePage.catalogue-list-only > #dataHealthMonitorSection { display: none !important; }
-    #cataloguePage.catalogue-list-only > .heading { margin-top: 6px; }
-    .catalogue-dedicated-actions { display: none; align-items: center; gap: 8px; flex-wrap: wrap; }
+    #cataloguePage > .heading { margin: 10px 0 6px; padding: 0; align-items: center; flex-wrap: wrap; gap: 6px 12px; }
+    #cataloguePage > .heading > div:first-child { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 10px; }
+    #cataloguePage > .heading h2 { margin: 0; font-size: 1.18rem; line-height: 1.2; }
+    #cataloguePage > .heading p { margin: 0; font-size: 0.78rem; line-height: 1.25; }
+    #cataloguePage > .heading .button { padding: 6px 11px; font-size: 0.75rem; line-height: 1.15; }
+    #cataloguePage.catalogue-list-only > .heading { margin: 0 0 6px; }
+    .catalogue-dedicated-actions { display: none; align-items: center; gap: 6px; flex-wrap: wrap; }
     #cataloguePage.catalogue-list-only .catalogue-dedicated-actions { display: flex; }
     .hero{padding:38px;border-radius:15px;color:#fff;background:radial-gradient(circle at 90% 16%,#8fd88655,transparent 20%),linear-gradient(125deg,#092e20,#1e754c 62%,#266040)}
     .hero-content{max-width:800px}
@@ -4382,14 +4387,18 @@
     .line-member-photo{display:block;width:36px;height:36px;border-radius:50%;object-fit:cover;border:2px solid var(--gold);box-shadow:0 1px 4px rgba(0,0,0,0.1);flex-shrink:0}
     .line-member:hover .line-member-photo{transform:none}
     .spouse-line{margin-left:16px;background:#fffaf0;border-left:3px solid var(--gold)}
-    .catalogue-toolbar-wrap{display:flex;flex-direction:column;gap:8px;background:#edf6ef;padding:10px 16px;border-radius:8px;margin-bottom:12px;border:1px solid #c2dec9;font-size:0.8rem;font-weight:800;color:var(--forest)}
-    .catalogue-toolbar-top{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px}
-    .catalogue-view-row{display:flex;justify-content:flex-end;align-items:center;flex-wrap:wrap;gap:8px;padding-top:8px;border-top:1px solid #d2e4d7}
-    .catalogue-view-label{font-size:0.72rem;font-weight:900;color:var(--muted);text-transform:uppercase;letter-spacing:0.05em;margin-right:2px}
-    .catalogue-view-switcher{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap}
-    .catalogue-view-btn{background:#fff;color:var(--forest);border:1px solid #c2dec9;padding:5px 12px;border-radius:6px;font-size:0.74rem;font-weight:800;cursor:pointer;display:inline-flex;align-items:center;gap:5px;transition:background-color 0.15s ease,color 0.15s ease,border-color 0.15s ease}
-    .catalogue-view-btn:hover{background:#f3faf5;border-color:var(--forest);transform:none}
-    .catalogue-view-btn.active{background:var(--forest);color:#fff;border-color:var(--forest);box-shadow:0 2px 6px rgba(16,61,43,0.18)}
+    .catalogue-toolbar-wrap{display:flex;flex-direction:row;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px 10px;background:#edf6ef;padding:6px 10px;border-radius:8px;margin-bottom:8px;border:1px solid #c2dec9;font-size:0.76rem;font-weight:800;color:var(--forest)}
+    .catalogue-toolbar-top{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px 8px;flex:1 1 auto}
+    .catalogue-toolbar-top .button{padding:4px 9px !important;font-size:0.71rem !important;line-height:1.15}
+    .catalogue-view-row{display:flex;justify-content:flex-end;align-items:center;flex-wrap:wrap;gap:5px;padding-top:0;padding-left:10px;border-top:0;border-left:1px solid #c6dece;margin-left:auto}
+    .catalogue-view-label{font-size:0.68rem;font-weight:900;color:var(--muted);text-transform:uppercase;letter-spacing:0.04em;margin-right:1px}
+    .catalogue-view-switcher{display:inline-flex;align-items:center;gap:2px;flex-wrap:wrap;background:#dfeee3;padding:2px;border-radius:7px;border:1px solid #c2dec9}
+    .catalogue-view-btn{background:transparent;color:var(--forest);border:1px solid transparent;padding:3px 8px;border-radius:5px;font-size:0.71rem;font-weight:800;cursor:pointer;display:inline-flex;align-items:center;gap:4px;line-height:1.15;transition:background-color 0.15s ease,color 0.15s ease,border-color 0.15s ease}
+    .catalogue-view-btn:hover{background:#f3faf5;border-color:#b7d6c0;transform:none}
+    .catalogue-view-btn.active{background:var(--forest);color:#fff;border-color:var(--forest);box-shadow:0 1px 4px rgba(16,61,43,0.18)}
+    @media(max-width:1024px){
+      .catalogue-view-row{border-left:0;padding-left:0;margin-left:0;width:100%;justify-content:flex-start;padding-top:5px;border-top:1px solid #d2e4d7}
+    }
     #catalogueWorkspace{overflow-anchor:none}
     .generation-view{display:flex;flex-direction:column;gap:16px;overflow-anchor:none}
     .gen-group-card{background:#fff;border:1px solid #d5e5da;border-radius:10px;overflow:hidden;box-shadow:0 2px 8px rgba(4,31,20,0.04);contain:layout style}
@@ -5496,7 +5505,7 @@
       .controls.mobile-open>.top-button:not(.mobile-menu-toggle){min-height:42px;padding:10px 8px;font-size:.7rem}
       .dropdown-menu{left:0;right:0;top:47px;min-width:0}
       .shell{width:calc(100% - 20px)}
-      main{padding:16px 0 32px}
+      main{padding:6px 0 24px}
       .hero{padding:24px 18px;border-radius:11px}
       h1{font-size:2rem;line-height:1.08}
       .hero-actions,.page-actions{display:grid;grid-template-columns:1fr;gap:8px}
@@ -5506,6 +5515,8 @@
       .metric-button strong{font-size:1.3rem}
       .heading{display:block;margin:20px 0 12px}
       .heading h2{font-size:1.25rem}
+      #cataloguePage > .heading{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px 10px;margin:8px 0 6px}
+      #cataloguePage > .heading h2{font-size:1.1rem}
       .profiles{grid-template-columns:1fr;gap:10px}
       .profile-body{padding:15px}
       .profile-footer{padding:10px 15px}

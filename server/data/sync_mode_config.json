@@ -69,10 +69,8 @@
     "rec-1796380501503-td4s5",
     "rec-1796380841129-rbgwu",
     "member-1788353051545",
-    "rec-1796388808222-n59fq",
-    "rec-1796397766979-6rnss",
-    "rec-1796397779610-aydsr",
-    "rec-1796400945058-4s2sd"
+    "rec-1796405817365-7u995",
+    "rec-1796405822369-2fsum"
   ],
   "pendingFirestoreDeletedIds": [
     "rec-1796381983319-gr8ek",
@@ -85,7 +83,11 @@
     "__test_rel_sp2",
     "__test_rel_sib1",
     "__test_rel_sib2",
-    "__test_rel_a"
+    "__test_rel_a",
+    "rec-1796388808222-n59fq",
+    "rec-1796397766979-6rnss",
+    "rec-1796397779610-aydsr",
+    "rec-1796400945058-4s2sd"
   ],
   "lastFirestoreDisabledAt": "2026-12-01T13:16:16.564Z",
   "lastSheetsDisabledAt": "2026-12-01T13:16:17.283Z",
