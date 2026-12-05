@@ -4419,6 +4419,15 @@
     .page-header{margin:25px 0 18px;padding:25px;border-radius:14px;color:#fff;background:linear-gradient(125deg,#103d2b,#2d7650)}
     .page-header h1{margin:8px 0;font-size:2rem}
     .page-header p{margin:0;color:#dcefe1}
+    #mapPage > .page-header, #growthPage > .page-header, #branchesPage > .page-header { margin: 4px 0 10px; padding: 12px 16px; border-radius: 10px; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px 14px; }
+    #mapPage > .page-header .eyebrow, #growthPage > .page-header .eyebrow, #branchesPage > .page-header .eyebrow { display: none; }
+    #mapPage > .page-header h1, #growthPage > .page-header h1, #branchesPage > .page-header h1 { margin: 0; font-size: 1.2rem; line-height: 1.2; }
+    #mapPage > .page-header p, #growthPage > .page-header p, #branchesPage > .page-header p { display: none; }
+    #mapPage > .page-header .page-actions, #growthPage > .page-header .page-actions, #branchesPage > .page-header .page-actions { margin-top: 0; gap: 6px; }
+    #mapPage > .page-header .page-actions .button, #growthPage > .page-header .page-actions .button, #branchesPage > .page-header .page-actions .button { padding: 6px 10px; font-size: 0.74rem; line-height: 1.15; }
+    #growthPage #growthMetricsRow { gap: 10px !important; margin-bottom: 12px !important; }
+    #growthPage #growthChartCanvas { min-height: 360px !important; padding: 10px !important; }
+    #mapPage #clanMapContainer { height: 64vh !important; min-height: 400px !important; }
     .heritage-note{margin-bottom:20px;padding:16px;border-left:4px solid var(--gold);border-radius:8px;background:#fff9e8;color:#66551b;font-size:.84rem}
     .classical-tree{overflow:auto;padding:35px 15px 22px;border:1px solid var(--line);border-radius:13px;background:#fff}
     .tree-tools{display:flex;align-items:center;gap:8px;margin:0 0 10px;flex-wrap:wrap}.tree-tools strong{margin-right:auto;color:var(--muted);font-size:.75rem}.tree-viewport{height:68vh;min-height:430px;overflow:auto;max-width:100%;padding:4px;border:1px solid var(--line);border-radius:10px;background:#f8fbf8;overscroll-behavior:contain}.tree-canvas{width:max-content;min-width:100%;transform-origin:top left;padding-bottom:20px}
@@ -8501,7 +8510,7 @@
             <button class="top-button" type="button" onclick="showStatistics()">Statistics</button>
           </div>
           <div class="command-group"><span class="command-label">Tools</span>
-            <div class="dropdown"><button class="top-button" type="button" onclick="toggleMenu('viewMenu')">Member View Style <span aria-hidden="true">▾</span></button><div id="viewMenu" class="dropdown-menu"><button type="button" onclick="setViewStyle('card')">Card View</button><button type="button" onclick="setViewStyle('line')">Line View</button><button type="button" onclick="setViewStyle('generation')">Generation View</button><button type="button" onclick="showGrowthDashboard()">📈 Clan Growth Analytics</button><button type="button" onclick="showMap()">Geographical Map</button></div></div>
+            <div class="dropdown"><button class="top-button" type="button" onclick="toggleMenu('viewMenu')">Member View Style <span aria-hidden="true">▾</span></button><div id="viewMenu" class="dropdown-menu" style="min-width:248px;"><button type="button" onclick="openMemberViewOption('generation')">🏛️ Generation View</button><button type="button" onclick="openMemberViewOption('hourglass')">⏳ Personal Hourglass Lineage</button><button type="button" onclick="openMemberViewOption('certificate')">🪪 Shareable Lineage Card</button><button type="button" onclick="openMemberViewOption('directory')">🌍 Skills &amp; Diaspora Directory</button><button type="button" onclick="openMemberViewOption('stories')">📜 Oral History &amp; Tributes</button><button type="button" onclick="openMemberViewOption('branches')">🌿 Branch Structure Directory</button><button type="button" onclick="openMemberViewOption('growth')">📈 Clan Growth Analytics</button><button type="button" onclick="openMemberViewOption('map')">🗺️ Geographical Map</button><button type="button" onclick="openMemberViewOption('kinship')">🧬 How Are We Related?</button><button type="button" onclick="openMemberViewOption('milestones')">🎂 Birthdays &amp; Remembrances</button><button type="button" onclick="openMemberViewOption('biography')">📖 Biography Explorer</button><button type="button" onclick="openMemberViewOption('wizard')">✨ Guided Add Relative</button></div></div>
             <div class="dropdown"><button class="top-button" type="button" onclick="toggleMenu('utilitiesMenu')">Utilities <span aria-hidden="true">▾</span></button><div id="utilitiesMenu" class="dropdown-menu" style="grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); width: min(460px, calc(100vw - 24px)); max-height: 80vh; overflow-y: auto;"><button type="button" onclick="showBranchStructurePage()">🌿 Branch Structure</button><button type="button" onclick="openRelationship()">Relationship Finder</button><button type="button" onclick="openBiography()">Biography</button><button id="dataHealthUtilityBtn" type="button" onclick="openDataHealthModal()" aria-disabled="true" style="color:#065f46; font-weight:800; background:#ecfdf5; border:1px solid #a7f3d0; opacity:0.55; cursor:not-allowed; filter:grayscale(45%);" title="🔒 Restricted: Only Administrators can run Genealogy Data Health &amp; Repair">🩺 Data Health &amp; Repair</button><button id="downloadLiveCleanCsvBtn" type="button" onclick="downloadConsolidatedCsv()" aria-disabled="true" style="color:#0284c7; font-weight:800; background:#f0f9ff; border:1px solid #bae6fd; opacity:0.55; cursor:not-allowed; filter:grayscale(45%);" title="🔒 Restricted: Only Administrators and Editors can download the full clan CSV">📥 Download Live Clean CSV (<span id="liveCsvMemberCount">0</span> Members)</button><button id="exportPdfButton" type="button" onclick="exportPdf()" aria-disabled="true" style="opacity:0.55; cursor:not-allowed; filter:grayscale(45%);" title="🔒 Restricted: Only Administrators and Editors can export the full clan PDF ledger">Export PDF</button><button id="importCsvButton" type="button" style="display:none;" onclick="if(!requirePermission('importCsvFile','Only Administrators have permission to import CSV member records.'))return;document.getElementById('csvImport').click()">Import CSV</button><button id="exportCsvButton" type="button" onclick="exportCsv()" aria-disabled="true" style="grid-column:1; opacity:0.55; cursor:not-allowed; filter:grayscale(45%);" title="🔒 Restricted: Only Administrators and Editors can export clan CSV data">Export CSV</button><button id="openLiveGoogleSheetButton" type="button" onclick="openDirectGoogleSheet()" aria-disabled="true" style="grid-column:span 2;display:block;width:100%;text-align:left;padding:8px 12px;color:#047857;background:#ecfdf5;font-weight:800;font-size:0.75rem;border-radius:6px;margin:4px 0;border:1px solid #a7f3d0;opacity:0.55;cursor:not-allowed;filter:grayscale(45%);" title="🔒 Restricted: Only Administrators and Editors can open the live Google Sheet">📊 Open Live Google Sheet ↗️</button><button id="sendMemberInfoLinkButton" type="button" onclick="openMemberInviteModal()" aria-disabled="true" style="opacity:0.55; cursor:not-allowed; filter:grayscale(45%);" title="🔒 Restricted: Only Administrators can send member info links">Send Member Info Link</button><button id="bulkOutreachButton" type="button" onclick="openBulkOutreachModal()" aria-disabled="true" style="opacity:0.55; cursor:not-allowed; filter:grayscale(45%);" title="🔒 Restricted: Only Administrators can use Bulk WhatsApp Outreach">Bulk WhatsApp Outreach</button><button id="shareProjectButton" type="button" onclick="openProjectShare()" aria-disabled="true" style="opacity:0.55; cursor:not-allowed; filter:grayscale(45%);" title="🔒 Restricted: Only Administrators can share the project">Share Project</button><button id="saveProjectButton" type="button" onclick="saveProjectData()">Save Project Data</button><button id="restoreProjectButton" type="button" onclick="document.getElementById('projectImport').click()">Restore Project Data</button><button id="saveGithubButton" type="button" onclick="synchronizeProjectDataWithGitHub()">Synchronize with GitHub</button><button id="dropdownBackupBtn" type="button" onclick="openBackupDatabaseModal(true)" aria-disabled="true" style="grid-column:span 2;display:block;width:100%;text-align:left;padding:8px 12px;color:#065f46;background:#ecfdf5;font-weight:800;font-size:0.75rem;border-radius:6px;margin:4px 0;border:1px solid #a7f3d0;opacity:0.55;cursor:not-allowed;filter:grayscale(45%);" title="🔒 Restricted: Only Administrators can back up the database as a Google Sheet">📦 Backup Database &amp; Snapshots (Google Sheet)</button></div></div>
             <button id="topbarDataSheetsBtn" class="top-button" type="button" onclick="openDataSheetsPortal()" aria-disabled="true" style="background:#0d9488; color:#fff; border:1.5px solid #14b8a6; font-weight:900; font-size:0.72rem; padding:8px 10px; border-radius:8px; cursor:not-allowed; opacity:0.55; filter:grayscale(45%);" title="🔒 Restricted: Only Administrators and Editors can access Data Sheets">📈 Data Sheets</button>
             <button id="topbarAppsScriptBtn" class="top-button" type="button" onclick="openGoogleAppsScriptModal()" style="background:#2563eb; color:#ffffff; border:1.5px solid #1d4ed8; font-weight:800; font-size:0.72rem; padding:8px 11px; border-radius:8px; cursor:pointer; display:none; align-items:center; gap:5px; box-shadow:0 2px 4px rgba(37,99,235,0.25);" title="Open Google Apps Script &amp; Google Drive Photo Deposit Setup (Step 5)">⚡ Apps Script &amp; Drive</button>
@@ -32510,6 +32519,155 @@ updateInviteLink();
       }
     }
 
+    function openMemberViewOption(target) {
+      if (typeof closeAllMenus === "function") closeAllMenus();
+      if (typeof closeMobileMenu === "function") closeMobileMenu();
+
+      var scrollImmediateTop = function() {
+        try {
+          window.scrollTo({ top: 0, left: 0, behavior: "instant" });
+        } catch (_scrollErr) {
+          window.scrollTo(0, 0);
+        }
+        if (document.documentElement) document.documentElement.scrollTop = 0;
+        if (document.body) document.body.scrollTop = 0;
+      };
+
+      if (target === "generation") {
+        viewStyle = "generation";
+        saveStoredSettings();
+        var catPage = document.getElementById("cataloguePage");
+        if (catPage) catPage.classList.add("catalogue-list-only");
+        var prevPreserve = window._preserveCatalogueScroll;
+        window._preserveCatalogueScroll = false;
+        try {
+          showCatalogue(currentFilter || "all");
+        } finally {
+          window._preserveCatalogueScroll = prevPreserve;
+        }
+        if (typeof bringMenuContentToFrontOnMobileTablet === "function") {
+          bringMenuContentToFrontOnMobileTablet({ scrollToTop: true });
+        }
+        scrollImmediateTop();
+        requestAnimationFrame(scrollImmediateTop);
+        return;
+      }
+
+      if (target === "branches") {
+        if (typeof showBranchStructurePage === "function") {
+          showBranchStructurePage();
+        }
+        scrollImmediateTop();
+        requestAnimationFrame(scrollImmediateTop);
+        return;
+      }
+
+      if (target === "growth") {
+        if (typeof showGrowthDashboard === "function") {
+          showGrowthDashboard();
+        }
+        scrollImmediateTop();
+        requestAnimationFrame(scrollImmediateTop);
+        return;
+      }
+
+      if (target === "map") {
+        if (typeof showMap === "function") {
+          showMap();
+        }
+        scrollImmediateTop();
+        requestAnimationFrame(scrollImmediateTop);
+        return;
+      }
+
+      if (target === "kinship") {
+        if (typeof openClanKinshipExplorer === "function") {
+          openClanKinshipExplorer();
+        } else if (typeof openRelationship === "function") {
+          openRelationship();
+        }
+        return;
+      }
+
+      if (target === "milestones") {
+        if (typeof openClanMilestonesModal === "function") {
+          openClanMilestonesModal();
+        } else {
+          if (typeof showHomeOverview === "function") showHomeOverview();
+          var bdaySec = document.getElementById("upcomingBirthdaysSection");
+          if (bdaySec && bdaySec.scrollIntoView) {
+            bdaySec.scrollIntoView({ behavior: "smooth", block: "start" });
+          }
+        }
+        return;
+      }
+
+      if (target === "biography") {
+        if (typeof openBiography === "function") {
+          openBiography();
+        }
+        return;
+      }
+
+      var launchHeritageFeature = function(fnName, fallbackFn) {
+        if (typeof window[fnName] === "function") {
+          window[fnName]();
+          return;
+        }
+        var existingScript = document.querySelector('script[data-chs-loader="1"]');
+        if (existingScript) {
+          existingScript.addEventListener("load", function() {
+            if (typeof window[fnName] === "function") window[fnName]();
+            else if (typeof fallbackFn === "function") fallbackFn();
+          }, { once: true });
+          return;
+        }
+        var sc = document.createElement("script");
+        sc.src = "./clanHeritageSuite.js?v=20261205e";
+        sc.setAttribute("data-chs-loader", "1");
+        sc.onload = function() {
+          if (typeof window[fnName] === "function") {
+            window[fnName]();
+          } else if (typeof fallbackFn === "function") {
+            fallbackFn();
+          }
+        };
+        sc.onerror = function() {
+          if (typeof fallbackFn === "function") fallbackFn();
+          else if (typeof showToast === "function") showToast("Could not load this feature module. Please refresh the page.", "error");
+        };
+        document.body.appendChild(sc);
+      };
+
+      if (target === "certificate") {
+        launchHeritageFeature("openLineageCertificateModal");
+        return;
+      }
+
+      if (target === "hourglass") {
+        launchHeritageFeature("openHourglassViewModal");
+        return;
+      }
+
+      if (target === "directory") {
+        launchHeritageFeature("openClanDirectoryModal");
+        return;
+      }
+
+      if (target === "stories") {
+        launchHeritageFeature("openOralHistoryModal");
+        return;
+      }
+
+      if (target === "wizard") {
+        launchHeritageFeature("openGuidedRelativeWizard", function() {
+          if (typeof openProfile === "function") openProfile(null);
+        });
+        return;
+      }
+    }
+    window.openMemberViewOption = openMemberViewOption;
+
     function syncSpouseToggleButtons() {
       var toggleText = showSpouseRecords ? "Hide Spouses" : "Show Spouses";
       var el1 = document.getElementById("spouseToggle");
@@ -40414,7 +40572,7 @@ setVal("deathAge", ageAtDeath(draft));
       if (!bundleLoaded) {
         var staticTextFiles = [
           "manifest.json", "sw.js", "icon.svg", "googleSheetsService.js", "branchStructure.js",
-          "appEnhancements.js", "clanUxSuite.js", "family-tree-styles.js", "tree-views.js", "three.min.js",
+          "appEnhancements.js", "clanUxSuite.js", "clanHeritageSuite.js", "family-tree-styles.js", "tree-views.js", "three.min.js",
           "firebase-applet-config.json", "siara-maina-project-config.json"
         ];
         var staticBinaryFiles = [
@@ -47624,6 +47782,7 @@ document.getElementById("printModal").classList.add("open");
   </nav>
   <script defer src="./branchStructure.js"></script>
   <script defer src="./appEnhancements.js"></script>
-  <script defer src="./clanUxSuite.js"></script>
+  <script defer src="./clanUxSuite.js?v=20261205d"></script>
+  <script defer src="./clanHeritageSuite.js?v=20261205e"></script>
 </body>
 </html>

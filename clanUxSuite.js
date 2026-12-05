@@ -313,7 +313,7 @@
       ".cux-quick-add-btn:hover { background:rgba(233,191,82,0.24); border-color:#e9bf52; color:#ffffff; }",
 
       /* Unified Modal Shell */
-      ".cux-modal-backdrop { position:fixed; inset:0; background:rgba(7,28,19,0.56); backdrop-filter:blur(3px); z-index:13000; display:flex; align-items:center; justify-content:center; padding:16px; }",
+      ".cux-modal-backdrop { position:fixed; inset:0; background:rgba(7,28,19,0.56); backdrop-filter:blur(3px); z-index:2147483645; display:flex; align-items:center; justify-content:center; padding:16px; }",
       ".cux-modal { width:min(780px, 100%); max-height:min(86vh, 820px); background:#ffffff; border:1px solid #d4e2d8; border-radius:14px; box-shadow:0 22px 54px rgba(4,24,16,0.28); display:flex; flex-direction:column; overflow:hidden; color:#102a1f; }",
       ".cux-modal-head { display:flex; align-items:flex-start; justify-content:space-between; gap:16px; padding:18px 22px 14px; border-bottom:1px solid #e3ece5; background:#f8fbf9; }",
       ".cux-modal-title { margin:0; font-size:1.08rem; font-weight:800; color:#0b2f20; letter-spacing:-0.01em; }",

@@ -1,9 +1,9 @@
 {
   "project": "SiaraMaina Clan Informatics - App Configurations & Settings",
-  "exportedAt": "2026-12-04T17:42:11.004Z",
+  "exportedAt": "2026-12-05T18:13:56.013Z",
   "lastPublishedBy": "Deodatus Maliti",
   "settings": {
-    "viewStyle": "line",
+    "viewStyle": "card",
     "showSpouseRecords": true,
     "currentFilter": "all",
     "customFilter": {},

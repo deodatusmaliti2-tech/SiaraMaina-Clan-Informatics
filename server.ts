@@ -428,6 +428,9 @@ function createCompressedStaticMiddleware(rootDir: string, fixedRelPath?: string
       } else if (normPath.startsWith("/assets/")) {
         res.setHeader("Content-Type", entry.contentType);
         res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+      } else if (normPath.endsWith(".js")) {
+        res.setHeader("Content-Type", entry.contentType);
+        res.setHeader("Cache-Control", "no-cache, must-revalidate");
       } else {
         res.setHeader("Content-Type", entry.contentType);
         res.setHeader("Cache-Control", "public, max-age=300, stale-while-revalidate=86400");

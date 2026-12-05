@@ -1687,6 +1687,7 @@ function syncPublicRuntimeAssetsToRoot() {
     "branchStructure.js",
     "appEnhancements.js",
     "clanUxSuite.js",
+    "clanHeritageSuite.js",
     "googleSheetsService.js",
     "family-tree-styles.js",
     "tree-views.js",
