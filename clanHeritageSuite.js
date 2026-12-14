@@ -513,7 +513,8 @@
       ".chs-picker-item { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:6px 8px; border-radius:7px; border:1px solid #e5efe8; background:#fafdfa; cursor:pointer; font-size:0.77rem; text-align:left; }",
       ".chs-picker-item:hover { background:#e9f5ec; border-color:#103d2b; }",
       ".chs-drawer-heritage-row { display:flex; flex-wrap:wrap; gap:6px; margin-top:8px; padding-top:8px; border-top:1px dashed #d5e3d9; }",
-      "@media (max-width: 740px) { .chs-cert-grid { grid-template-columns:1fr; } .chs-modal { max-height:95vh; border-radius:12px; } .chs-modal-head, .chs-modal-body { padding:12px 14px; } .chs-steps { grid-template-columns:1fr; } }"
+      "@media (max-width: 1024px) { .chs-overlay { -webkit-backdrop-filter:none !important; backdrop-filter:none !important; background:rgba(7,26,18,0.75) !important; animation:none !important; } }",
+      "@media (max-width: 740px) { .chs-overlay { padding:0 !important; align-items:flex-end !important; } .chs-cert-grid { grid-template-columns:1fr; } .chs-modal { width:100% !important; max-height:94dvh !important; border-radius:16px 16px 0 0 !important; padding-bottom:env(safe-area-inset-bottom, 0px); } .chs-modal-head, .chs-modal-body { padding:12px 14px; } .chs-steps { grid-template-columns:1fr; } .chs-close { width:38px; height:38px; } .chs-btn { min-height:38px; } }"
     ].join("\n");
     document.head.appendChild(style);
   }
@@ -2224,14 +2225,11 @@
             enhanceQuickStrip();
           } else if (node.id === "memberDetailDrawerOverlay") {
             setTimeout(function (n) { return function () { enhanceMemberDrawer(n); }; }(node), 40);
-          } else if (node.querySelector) {
-            var ov = node.querySelector("#memberDetailDrawerOverlay");
-            if (ov) setTimeout(function (n) { return function () { enhanceMemberDrawer(n); }; }(ov), 40);
           }
         }
       }
     });
-    obs.observe(document.body, { childList: true, subtree: true });
+    obs.observe(document.body, { childList: true, subtree: false });
   }
 
   if (document.readyState === "loading") {

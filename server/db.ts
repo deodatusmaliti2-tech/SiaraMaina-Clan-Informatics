@@ -20,6 +20,7 @@ import {
   getSyncModeState,
   getPublicSyncMode,
   applyRemoteSyncModeState,
+  applyRemoteSyncModeStateDetailed,
   clearPendingReconcile,
   removePendingReconcileIds,
 } from "./syncMode";
@@ -2851,7 +2852,7 @@ export const dbEngine = {
   },
 
   // Lossless catch-up reconciliation into Cloud Firestore when Firestore is re-enabled after being paused
-  reconcileActiveMembersToFirestore: async (): Promise<{ ok: boolean; upserted: number; deleted: number; skipped?: string }> => {
+  reconcileActiveMembersToFirestore: async (options?: { fullDiff?: boolean }): Promise<{ ok: boolean; upserted: number; deleted: number; pulledFromFirestore?: number; skipped?: string }> => {
     const idToken = getRequestFirebaseIdToken();
     if (!isFirestoreEnabled()) return { ok: false, upserted: 0, deleted: 0, skipped: "firestore_disabled" };
     if (!idToken || serverFirestoreQuotaExhausted || !FS_PROJECT_ID) {
@@ -2859,17 +2860,114 @@ export const dbEngine = {
     }
     const modeState = getSyncModeState();
     const localMembers = readJsonFile(membersJsonPath);
-    const activeMembers = localMembers.filter((m: any) => m && !m.deleted && m.active !== false);
+    let activeMembers = localMembers.filter((m: any) => m && !m.deleted && m.active !== false);
 
     let upserted = 0;
     let deleted = 0;
+    let pulledFromFirestore = 0;
     try {
       const targetUpsertIds = new Set(modeState.pendingFirestoreMemberIds);
       const targetDeleteIds = new Set(modeState.pendingFirestoreDeletedIds);
 
+      // On fullDiff (Firestore resume), inspect current Cloud Firestore docs so even after a cold restart:
+      // 1) Any active server/Sheets member missing from or newer than Firestore is pushed UP to Firestore
+      // 2) Any genuinely newer human-edited Firestore doc (e.g. from GitHub Pages) is pulled DOWN to server + Sheets
+      const remoteFsByNormId = new Map<string, { id: string; data: any }>();
+      const diffedUpsertIds = new Set<string>(targetUpsertIds);
+      const newerFromFsToForward: ClanMemberRecord[] = [];
+
+      if (options?.fullDiff) {
+        try {
+          const remoteDocs = await fsRestListCollection(FS_PROJECT_ID, FS_DATABASE_ID, "members", idToken);
+          remoteDocs.forEach(({ id: docId, data }) => {
+            if (!data || docId === "test-connection-check") return;
+            const nk = normalizeCanonicalIdKey(docId);
+            if (nk) remoteFsByNormId.set(nk, { id: docId, data });
+          });
+
+          const localByNormId = new Map<string, any>();
+          activeMembers.forEach((m: any) => {
+            const nk = normalizeCanonicalIdKey(m.id || m.recordId || "");
+            if (nk) localByNormId.set(nk, m);
+          });
+
+          const compareFields = [
+            "firstName", "middleName", "lastName", "clanMemberNumber", "branchType", "sex",
+            "honorific", "dob", "birthPeriod", "placeOfBirth", "dod", "deathAge", "causeOfDeath",
+            "fatherId", "motherId", "spouseId", "maritalStatus", "education", "course",
+            "employment", "occupation", "organization", "religion", "denomination",
+            "phone", "whatsapp", "email", "location", "narrative", "deceased"
+          ];
+          const recordsDiffer = (a: any, b: any): boolean => {
+            if (compareFields.some((k) => String(a?.[k] ?? "") !== String(b?.[k] ?? ""))) return true;
+            const aS = Array.isArray(a?.siblingIds) ? a.siblingIds.map((s: any) => String(s || "").trim()).filter(Boolean).sort().join("|") : "";
+            const bS = Array.isArray(b?.siblingIds) ? b.siblingIds.map((s: any) => String(s || "").trim()).filter(Boolean).sort().join("|") : "";
+            return aS !== bS;
+          };
+
+          // Detect local/Sheets members missing or newer/different from Firestore
+          activeMembers.forEach((m: any) => {
+            const mId = String(m.id || m.recordId || "").trim();
+            const nk = normalizeCanonicalIdKey(mId);
+            if (!mId || !nk) return;
+            const remoteEntry = remoteFsByNormId.get(nk);
+            if (!remoteEntry) {
+              diffedUpsertIds.add(mId);
+            } else if (recordsDiffer(m, remoteEntry.data)) {
+              const localMs = parseRecordTimestampMs(m);
+              const remoteMs = parseRecordTimestampMs(remoteEntry.data);
+              const remoteActor = String(remoteEntry.data.updatedBy || remoteEntry.data.lastModifiedBy || "").toLowerCase().trim();
+              const remoteIsSystem = !remoteActor || remoteActor === "server_autosync" || remoteActor === "google_sheets_sync" || remoteActor === "google_sheets_autosync" || remoteActor === "firestore_sheet_reconcile";
+              if (targetUpsertIds.has(mId) || remoteIsSystem || localMs >= remoteMs - 2000) {
+                diffedUpsertIds.add(mId);
+              } else {
+                // Firestore has a genuinely newer human edit — merge it into local server DB and mirror to Sheets
+                const mergedRec = { ...m, ...remoteEntry.data, id: mId, recordId: mId };
+                localByNormId.set(nk, mergedRec);
+                newerFromFsToForward.push(mergedRec);
+                pulledFromFirestore++;
+              }
+            }
+          });
+
+          // Detect active human-created Firestore docs missing from local/Sheets (not deleted)
+          remoteFsByNormId.forEach(({ id: rId, data: rData }, nk) => {
+            if (localByNormId.has(nk)) return;
+            if (targetDeleteIds.has(rId) || rData.deleted === true || rData.active === false) return;
+            if (isMemberIdDeleted(rId, rData.clanMemberNumber, rData.email, rData.firstName, rData.lastName)) {
+              targetDeleteIds.add(rId);
+              return;
+            }
+            const rItem: ClanMemberRecord = {
+              ...(rData as any),
+              id: rId,
+              recordId: rData.recordId || rId,
+              active: true,
+              deleted: false,
+            };
+            localByNormId.set(nk, rItem);
+            newerFromFsToForward.push(rItem);
+            pulledFromFirestore++;
+          });
+
+          if (pulledFromFirestore > 0) {
+            activeMembers = resolveRelationReferencesInPool(
+              deduplicateMembersList(Array.from(localByNormId.values())),
+              { onlyWhenActiveMatch: true }
+            );
+            writeJsonFile(membersJsonPath, activeMembers);
+            if (isSheetsEnabled() && onNewerFirestoreRecordsCb && newerFromFsToForward.length > 0) {
+              try { onNewerFirestoreRecordsCb(newerFromFsToForward); } catch {}
+            }
+          }
+        } catch (_diffErr) {
+          // Fall back gracefully to pending queue if list fails
+        }
+      }
+
       // Prioritize most recently updated Sheet/local members first so fresh edits reach Firestore immediately
-      const membersToPush = (targetUpsertIds.size > 0
-        ? activeMembers.filter((m: any) => targetUpsertIds.has(String(m.id || m.recordId || "")))
+      const membersToPush = (diffedUpsertIds.size > 0
+        ? activeMembers.filter((m: any) => diffedUpsertIds.has(String(m.id || m.recordId || "")))
         : (modeState.pendingReconcileToFirestore && modeState.lastFirestoreDisabledAt
             ? activeMembers.filter((m: any) => {
                 const ts = m.updatedAt ? Date.parse(m.updatedAt) : 0;
@@ -2927,7 +3025,7 @@ export const dbEngine = {
         removePendingReconcileIds("firestore", succeededUpsertIds, succeededDeleteIds);
       }
 
-      if ((upserted > 0 || deleted > 0) && !serverFirestoreQuotaExhausted) {
+      if ((upserted > 0 || deleted > 0 || pulledFromFirestore > 0) && !serverFirestoreQuotaExhausted) {
         try {
           await fsRestSetDoc(FS_PROJECT_ID, FS_DATABASE_ID, "siaraMainaClan", "records", {
             project: "SiaraMaina Clan Informatics",
@@ -2942,10 +3040,10 @@ export const dbEngine = {
       if (failedUpserts === 0 && failedDeletes === 0 && !serverFirestoreQuotaExhausted) {
         clearPendingReconcile("firestore");
       }
-      return { ok: failedUpserts === 0 && failedDeletes === 0, upserted, deleted };
+      return { ok: failedUpserts === 0 && failedDeletes === 0, upserted, deleted, pulledFromFirestore };
     } catch (err: any) {
       handleServerFirestoreError(err, "reconcileActiveMembersToFirestore");
-      return { ok: false, upserted, deleted, skipped: err?.message || String(err) };
+      return { ok: false, upserted, deleted, pulledFromFirestore, skipped: err?.message || String(err) };
     }
   },
 
@@ -2983,29 +3081,39 @@ export const dbEngine = {
   },
 
   // Pull global sync mode from Cloud Firestore (throttled) so multi-instance Cloud Run & static hosts stay in lockstep
-  pullSyncModeFromFirestoreIfStale: async (): Promise<{ changed: boolean; syncMode: ReturnType<typeof getPublicSyncMode> }> => {
+  pullSyncModeFromFirestoreIfStale: async (): Promise<{
+    changed: boolean;
+    firestoreResumed: boolean;
+    sheetsResumed: boolean;
+    syncMode: ReturnType<typeof getPublicSyncMode>;
+  }> => {
     const idToken = getRequestFirebaseIdToken();
     const now = Date.now();
     const lastCheck = (dbEngine as any)._lastSyncModeFsCheckAt || 0;
     if (!idToken || serverFirestoreQuotaExhausted || !FS_PROJECT_ID || (now - lastCheck) < 8000) {
-      return { changed: false, syncMode: getPublicSyncMode() };
+      return { changed: false, firestoreResumed: false, sheetsResumed: false, syncMode: getPublicSyncMode() };
     }
     (dbEngine as any)._lastSyncModeFsCheckAt = now;
     try {
       const docData = await fsRestGetDoc(FS_PROJECT_ID, FS_DATABASE_ID, "siaraMainaClan", "syncMode", idToken);
       if (docData && typeof docData === "object") {
-        const changed = applyRemoteSyncModeState({
+        const res = applyRemoteSyncModeStateDetailed({
           firestoreEnabled: typeof docData.firestoreEnabled === "boolean" ? docData.firestoreEnabled : undefined,
           sheetsEnabled: typeof docData.sheetsEnabled === "boolean" ? docData.sheetsEnabled : undefined,
           updatedAt: typeof docData.updatedAt === "string" ? docData.updatedAt : undefined,
           updatedBy: typeof docData.updatedBy === "string" ? docData.updatedBy : undefined,
         });
-        return { changed, syncMode: getPublicSyncMode() };
+        return {
+          changed: res.changed,
+          firestoreResumed: res.firestoreResumed,
+          sheetsResumed: res.sheetsResumed,
+          syncMode: getPublicSyncMode(),
+        };
       }
     } catch (err) {
       handleServerFirestoreError(err, "pullSyncModeFromFirestoreIfStale");
     }
-    return { changed: false, syncMode: getPublicSyncMode() };
+    return { changed: false, firestoreResumed: false, sheetsResumed: false, syncMode: getPublicSyncMode() };
   },
 
   // Deduplicate users list by email (or UID fallback) and strip sensitive legacy hash fields

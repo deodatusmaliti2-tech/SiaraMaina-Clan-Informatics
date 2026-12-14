@@ -1,7 +1,7 @@
 {
   "project": "SiaraMaina Clan Informatics",
   "version": "3.0.0",
-  "exportedAt": "2026-12-14T08:45:42.511Z",
+  "exportedAt": "2026-12-14T10:53:23.602Z",
   "repository": "deodatusmaliti2-tech/SiaraMaina-Clan-Informatics",
   "recordsCount": 185,
   "usersCount": 4,
@@ -116,6 +116,7 @@
     "server/backupScheduler.ts",
     "server/data/backup_schedule.json",
     "server/data/deleted_ids.json",
+    "server/data/firestore_quota.flag",
     "server/data/logs.json",
     "server/data/members.json",
     "server/data/sheet_seen_ids.json",

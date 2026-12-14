@@ -19,6 +19,11 @@
   <link rel="apple-touch-icon" sizes="120x120" href="./pwa-192x192.png">
   <link rel="apple-touch-icon-precomposed" sizes="180x180" href="./apple-touch-icon.png">
   <link rel="apple-touch-icon" href="./apple-touch-icon.png">
+  <link rel="preconnect" href="https://www.gstatic.com" crossorigin>
+  <link rel="preconnect" href="https://firestore.googleapis.com" crossorigin>
+  <link rel="preconnect" href="https://unpkg.com" crossorigin>
+  <link rel="dns-prefetch" href="https://script.google.com">
+  <link rel="preload" as="image" href="./siaramaina-logo.png" fetchpriority="high">
   <!-- Global Error Handler & Cross-Origin Shield -->
   <script>
     // Safe Storage Fallback for strict third-party iframes & privacy-restricted mobile browsers
@@ -706,7 +711,10 @@
       }
 
       window._firestoreSyncPaused = localStorage.getItem("siara_firestore_sync_paused") === "true";
-      if (window._firestoreSyncPaused) {
+      // Keep the Firestore transport open when paused (unless quota is exhausted) so the single
+      // lightweight siaraMainaClan/syncMode control listener still receives remote Admin Resume commands
+      // instantaneously even after a full page reload while paused.
+      if (window._firestoreQuotaExhausted) {
         try {
           if (typeof disableNetwork === "function" && modDb) {
             disableNetwork(modDb).catch(function() {});
@@ -862,6 +870,103 @@
         }
       };
 
+      window._resumeSyncInFlight = false;
+      window._lastResumeSyncAt = 0;
+      window.triggerResumeSynchronization = async function(reason, opts) {
+        if (window._logoutInProgress) return false;
+        var nowMs = Date.now();
+        if (window._resumeSyncInFlight) return false;
+        if (!(opts && opts.bypassThrottle) && window._lastResumeSyncAt && (nowMs - window._lastResumeSyncAt) < 2500) {
+          return false;
+        }
+        window._resumeSyncInFlight = true;
+        window._lastResumeSyncAt = nowMs;
+        try {
+          console.log("[ResumeSync] Triggered full bidirectional synchronization (" + (reason || "resume") + ")...");
+          // 1. Reset conditional caches so fresh authoritative state is pulled across all DBs and browsers
+          window._lastMembersApiEtag = null;
+          window._lastKnownPulseHash = "";
+          window._lastFirestoreReconciledSheetChecksum = "";
+          window._lastSheetContentChecksum = null;
+
+          // 2. Ensure Firestore network is re-enabled and listeners attached if Firestore is active
+          if (!window._firestoreSyncPaused && !window._firestoreQuotaExhausted) {
+            try {
+              if (typeof enableNetwork === "function" && modDb) {
+                await enableNetwork(modDb);
+              }
+            } catch(_) {}
+            if (modAuth && modAuth.currentUser && !membersCollectionUnsub) {
+              try {
+                if (typeof attachAuthenticatedFirestoreListeners === "function") {
+                  attachAuthenticatedFirestoreListeners(modAuth.currentUser);
+                } else if (typeof attachMembersRealtimeListener === "function") {
+                  attachMembersRealtimeListener();
+                }
+              } catch(_) {}
+            }
+          }
+
+          // 3. Flush any browser-queued unsynced member edits AND pending deletions to all online DBs & backend
+          if (typeof window.flushBrowserUnsyncedMembersToDatabases === "function") {
+            try {
+              await window.flushBrowserUnsyncedMembersToDatabases();
+            } catch(_) {}
+          }
+
+          // 4. Pull unified authoritative dataset from backend (works on ALL hosts including GitHub Pages; falls back to Firestore / Sheets)
+          var loadedFromBackend = false;
+          if (typeof loadInbuiltBackendData === "function") {
+            try {
+              loadedFromBackend = Boolean(await loadInbuiltBackendData({ force: true }));
+            } catch(_) {}
+          }
+
+          // 5. If Google Sheets is active and backend didn't deliver an authoritative Sheet sync (e.g. cold server or unreachable backend on GitHub Pages), pull directly from Google Sheets & reconcile Firestore <-> Sheets
+          var sheetsActiveNow = !(typeof window.isSheetsAutoSyncPaused === "function" && window.isSheetsAutoSyncPaused());
+          if (sheetsActiveNow) {
+            if (typeof window.startAutomaticGoogleSheetsSync === "function") {
+              try { window.startAutomaticGoogleSheetsSync(); } catch(_) {}
+            }
+            var recentlySyncedSheet = Boolean(window._lastLiveSheetSyncAt && (Date.now() - Number(window._lastLiveSheetSyncAt)) < 8000);
+            if ((!loadedFromBackend || !recentlySyncedSheet) && typeof syncFromGoogleSheetUrl === "function") {
+              try {
+                await syncFromGoogleSheetUrl({ silent: true, forceFresh: true });
+              } catch(_) {}
+            }
+          }
+
+          // 6. If Firestore is active and we didn't get backend data, fetch directly from Firestore
+          if (!loadedFromBackend && !window._firestoreSyncPaused && !window._firestoreQuotaExhausted && typeof window.cloudFirestoreFetchAllMembers === "function") {
+            try {
+              var fsMembers = await window.cloudFirestoreFetchAllMembers();
+              if (Array.isArray(fsMembers) && fsMembers.length > 0 && typeof mergeServerAndLocalRecords === "function") {
+                records = mergeServerAndLocalRecords(fsMembers, Array.isArray(records) ? records : []);
+                window.records = records;
+                if (typeof rebuildRecordIndexes === "function") rebuildRecordIndexes();
+                if (typeof refreshActiveClanViews === "function") refreshActiveClanViews(false, false);
+                if (typeof updateMetrics === "function") updateMetrics();
+              }
+            } catch(_) {}
+          }
+
+          // 7. Broadcast refreshed records to sibling tabs on this browser
+          if (window._clanSyncChannel && Array.isArray(records) && records.length > 0) {
+            try {
+              window._clanSyncChannel.postMessage({
+                type: "RECORDS_MUTATED",
+                records: records,
+                timestamp: new Date().toISOString()
+              });
+            } catch(_) {}
+          }
+
+          return true;
+        } finally {
+          window._resumeSyncInFlight = false;
+        }
+      };
+
       window.applyRemoteSyncMode = function(syncMode, opts) {
         if (!syncMode || typeof syncMode !== "object") return;
         const incomingTs = syncMode.updatedAt ? Date.parse(syncMode.updatedAt) : 0;
@@ -880,11 +985,16 @@
 
         let fsChanged = false;
         let sheetsChanged = false;
+        let firestoreResumed = false;
+        let sheetsResumed = false;
 
         if (typeof syncMode.firestoreEnabled === "boolean") {
           const targetFsPaused = !syncMode.firestoreEnabled;
           if (targetFsPaused !== prevFsPaused) {
             fsChanged = true;
+            if (prevFsPaused && !targetFsPaused) {
+              firestoreResumed = true;
+            }
             window.setFirestoreSyncPausedLocal(targetFsPaused).catch(function() {});
           } else {
             window.updateFirestoreSyncUI();
@@ -894,6 +1004,9 @@
           const targetSheetsPaused = !syncMode.sheetsEnabled;
           if (targetSheetsPaused !== prevSheetsPaused) {
             sheetsChanged = true;
+            if (prevSheetsPaused && !targetSheetsPaused) {
+              sheetsResumed = true;
+            }
           }
           try {
             localStorage.setItem("siara_sheets_autosync_paused", targetSheetsPaused ? "true" : "false");
@@ -904,14 +1017,6 @@
           if (targetSheetsPaused && window._sheetsAutoSyncTimer) {
             clearInterval(window._sheetsAutoSyncTimer);
             window._sheetsAutoSyncTimer = null;
-          } else if (!targetSheetsPaused && prevSheetsPaused) {
-            const hostNow = window.location.hostname;
-            const isStaticNow = Boolean(hostNow && hostNow.includes("github.io"));
-            if (isStaticNow && typeof window.startAutomaticGoogleSheetsSync === "function") {
-              window.startAutomaticGoogleSheetsSync();
-            } else if (!isStaticNow && typeof loadInbuiltBackendData === "function") {
-              loadInbuiltBackendData({ force: true }).catch(function() {});
-            }
           }
         }
         window._serverSyncMode = {
@@ -920,6 +1025,28 @@
           modeLabel: syncMode.modeLabel || "",
           updatedAt: syncMode.updatedAt || new Date().toISOString()
         };
+
+        // Ensure Sheets fallback polling is armed whenever Sheets is active while Firestore is paused (or on static GitHub Pages)
+        if (window._serverSyncMode.sheetsEnabled && typeof window.startAutomaticGoogleSheetsSync === "function") {
+          if (!window._serverSyncMode.firestoreEnabled || (window.location && window.location.hostname && window.location.hostname.includes("github.io"))) {
+            try { window.startAutomaticGoogleSheetsSync(); } catch(_) {}
+          }
+        }
+
+        // Whenever EITHER paused DB resumes, automatically flush queued edits/deletions and pull unified state across ALL remote browsers
+        if (firestoreResumed || sheetsResumed) {
+          var resumeReason = firestoreResumed && sheetsResumed
+            ? "remote_resume_both"
+            : (firestoreResumed ? "remote_resume_firestore" : "remote_resume_sheets");
+          setTimeout(function() {
+            window.triggerResumeSynchronization(resumeReason).catch(function() {});
+          }, 350);
+        }
+
+        // Re-schedule backend pulse interval to match active/paused state
+        if ((fsChanged || sheetsChanged) && typeof window._scheduleNextBackendPulse === "function") {
+          try { window._scheduleNextBackendPulse(); } catch(_) {}
+        }
 
         if (!silent && hadBootMode && (fsChanged || sheetsChanged) && typeof showToast === "function") {
           if (fsChanged && sheetsChanged) {
@@ -930,15 +1057,15 @@
           } else if (fsChanged) {
             showToast(
               window._serverSyncMode.firestoreEnabled
-                ? "▶️ Firestore DB sync resumed across all browsers by Admin."
-                : "⏸️ Firestore DB sync paused across all browsers by Admin.",
+                ? "▶️ Firestore DB sync resumed across all browsers — reconciling all changes..."
+                : "⏸️ Firestore DB sync paused across all browsers. Google Sheets & cross-browser sync remain active.",
               window._serverSyncMode.firestoreEnabled ? "success" : "info"
             );
           } else if (sheetsChanged) {
             showToast(
               window._serverSyncMode.sheetsEnabled
-                ? "▶️ Google Sheets sync resumed across all browsers by Admin."
-                : "⏸️ Google Sheets sync paused across all browsers by Admin.",
+                ? "▶️ Google Sheets sync resumed across all browsers — reconciling all changes..."
+                : "⏸️ Google Sheets sync paused across all browsers. Cloud Firestore & cross-browser sync remain active.",
               window._serverSyncMode.sheetsEnabled ? "success" : "info"
             );
           }
@@ -969,19 +1096,25 @@
         // 1. Immediately publish to Cloud Firestore control doc + BroadcastChannel + storage event for ALL remote browsers & tabs
         window.publishSyncModeEverywhere(localSyncPayload).catch(function() {});
 
-        // 2. Coordinate with server so ALL remote browsers (including Viewers/signed-out) and server Firestore REST calls stay in lockstep
-        const host = window.location.hostname;
-        const isStaticHost = host && host.includes("github.io");
+        // 2. Coordinate with live backend on ALL hosts (including GitHub Pages) so every remote browser and DB stays in lockstep
         let reconcileNote = "";
-        if (!isStaticHost && typeof getBackendApiUrl === "function") {
+        if (typeof getBackendApiUrl === "function") {
           try {
             const hdrs = (typeof getAuthApiHeaders === "function") ? await getAuthApiHeaders(true) : { "Content-Type": "application/json" };
-            const resp = await fetch(getBackendApiUrl("/api/sync/mode"), {
-              method: "POST",
-              headers: hdrs,
-              body: JSON.stringify({ firestoreEnabled: nextFirestoreEnabled })
-            });
-            if (resp.ok) {
+            const modeCtrl = (typeof AbortController !== "undefined") ? new AbortController() : null;
+            const modeTimer = modeCtrl ? setTimeout(function() { try { modeCtrl.abort(); } catch(_) {} }, 15000) : null;
+            let resp;
+            try {
+              resp = await fetch(getBackendApiUrl("/api/sync/mode"), {
+                method: "POST",
+                headers: hdrs,
+                body: JSON.stringify({ firestoreEnabled: nextFirestoreEnabled }),
+                signal: modeCtrl ? modeCtrl.signal : undefined
+              });
+            } finally {
+              if (modeTimer) clearTimeout(modeTimer);
+            }
+            if (resp && resp.ok) {
               const data = await resp.json().catch(function() { return null; });
               if (data && data.syncMode && data.syncMode.updatedAt) {
                 const srvTs = Date.parse(data.syncMode.updatedAt);
@@ -991,8 +1124,12 @@
               }
               if (data && data.reconciliation && data.reconciliation.firestore) {
                 const r = data.reconciliation.firestore;
-                if ((r.upserted || 0) > 0 || (r.deleted || 0) > 0) {
-                  reconcileNote = " (Synced " + (r.upserted || 0) + " updated, " + (r.deleted || 0) + " deleted)";
+                const parts = [];
+                if ((r.upserted || 0) > 0) parts.push((r.upserted || 0) + " updated");
+                if ((r.deleted || 0) > 0) parts.push((r.deleted || 0) + " deleted");
+                if ((r.pulledFromFirestore || 0) > 0) parts.push((r.pulledFromFirestore || 0) + " merged from Firestore");
+                if (parts.length > 0) {
+                  reconcileNote = " (Synced " + parts.join(", ") + ")";
                 }
               }
             }
@@ -1002,8 +1139,11 @@
         }
 
         if (nextPaused) {
+          if (currentSheetsEnabled && typeof window.startAutomaticGoogleSheetsSync === "function") {
+            try { window.startAutomaticGoogleSheetsSync(); } catch(_) {}
+          }
           if (typeof showToast === "function") {
-            showToast("⏸️ Firestore DB sync paused across all browsers. Google Sheets & local cache remain active.", "info");
+            showToast("⏸️ Firestore DB sync paused across all browsers. Google Sheets & cross-browser sync remain active.", "info");
           }
           console.log("⏸️ Cloud Firestore data synchronization paused across all browsers.");
         } else {
@@ -1011,9 +1151,7 @@
             showToast("▶️ Firestore DB sync resumed across all browsers" + reconcileNote + ".", "success");
           }
           console.log("▶️ Cloud Firestore data synchronization resumed across all browsers.");
-          if (typeof loadInbuiltBackendData === "function") {
-            loadInbuiltBackendData({ force: true }).catch(function() {});
-          }
+          window.triggerResumeSynchronization("admin_resume_firestore", { bypassThrottle: true }).catch(function() {});
         }
       };
 
@@ -3037,75 +3175,227 @@
         } catch(e) {}
       };
 
+      var PENDING_LOCAL_DELETES_KEY = "siara_pending_browser_deletes_v1";
+
+      window.getPendingBrowserDeletionsMap = function() {
+        try {
+          var raw = localStorage.getItem(PENDING_LOCAL_DELETES_KEY);
+          if (!raw) return {};
+          var parsed = JSON.parse(raw);
+          return (parsed && typeof parsed === "object" && !Array.isArray(parsed)) ? parsed : {};
+        } catch(e) {
+          return {};
+        }
+      };
+
+      window.trackPendingBrowserDeletions = function(idsOrRecords) {
+        try {
+          var list = Array.isArray(idsOrRecords) ? idsOrRecords : [idsOrRecords];
+          var map = window.getPendingBrowserDeletionsMap();
+          var changed = false;
+          for (var i = 0; i < list.length; i++) {
+            var item = list[i];
+            if (!item) continue;
+            var id = typeof item === "string"
+              ? String(item).trim()
+              : String(item.id || item.recordId || "").trim();
+            if (!id) continue;
+            map[id] = {
+              id: id,
+              recordId: id,
+              clanMemberNumber: typeof item === "object" ? (item.clanMemberNumber || "") : "",
+              email: typeof item === "object" ? (item.email || "") : "",
+              firstName: typeof item === "object" ? (item.firstName || "") : "",
+              middleName: typeof item === "object" ? (item.middleName || "") : "",
+              lastName: typeof item === "object" ? (item.lastName || "") : "",
+              deletedAt: new Date().toISOString()
+            };
+            changed = true;
+          }
+          if (changed) {
+            localStorage.setItem(PENDING_LOCAL_DELETES_KEY, JSON.stringify(map));
+          }
+        } catch(e) {}
+      };
+
+      window.clearPendingBrowserDeletions = function(idsOrRecords) {
+        try {
+          var list = Array.isArray(idsOrRecords) ? idsOrRecords : [idsOrRecords];
+          var map = window.getPendingBrowserDeletionsMap();
+          var changed = false;
+          for (var i = 0; i < list.length; i++) {
+            var item = list[i];
+            var id = typeof item === "string"
+              ? String(item).trim()
+              : String((item && (item.id || item.recordId)) || "").trim();
+            if (id && Object.prototype.hasOwnProperty.call(map, id)) {
+              delete map[id];
+              changed = true;
+            }
+          }
+          if (changed) {
+            localStorage.setItem(PENDING_LOCAL_DELETES_KEY, JSON.stringify(map));
+          }
+        } catch(e) {}
+      };
+
       window._flushUnsyncedInFlight = false;
       window.flushBrowserUnsyncedMembersToDatabases = async function() {
         if (window._flushUnsyncedInFlight || window._logoutInProgress) return false;
+        var hasPendingUpserts = false;
+        var hasPendingDeletes = false;
         try {
           var rawUnsynced = localStorage.getItem(UNSYNCED_LOCAL_MEMBERS_KEY);
-          if (!rawUnsynced || rawUnsynced === "{}" || rawUnsynced === "null") return true;
+          hasPendingUpserts = Boolean(rawUnsynced && rawUnsynced !== "{}" && rawUnsynced !== "null");
+          var rawDeletes = localStorage.getItem(PENDING_LOCAL_DELETES_KEY);
+          hasPendingDeletes = Boolean(rawDeletes && rawDeletes !== "{}" && rawDeletes !== "null");
         } catch (_e) {}
+        if (!hasPendingUpserts && !hasPendingDeletes) return true;
+
         const canEdit = (typeof canCurrentUserAddMembers === "function")
           ? canCurrentUserAddMembers()
           : Boolean(typeof currentUser !== "undefined" && currentUser && (currentUser.role === "admin" || currentUser.role === "editor"));
         if (!canEdit) return false;
 
         const map = window.getUnsyncedBrowserMembersMap();
+        const delMap = window.getPendingBrowserDeletionsMap();
         const delSet = window._recentlyDeletedMemberIds instanceof Set ? window._recentlyDeletedMemberIds : null;
         const pendingList = Object.keys(map).map(function(k) { return map[k]; }).filter(function(m) {
           if (!m || typeof m !== "object") return false;
           const id = String(m.id || m.recordId || "").trim();
           if (!id) return false;
+          if (delMap[id]) return false;
           if (delSet && (delSet.has(id) || (m.clanMemberNumber && delSet.has(m.clanMemberNumber)))) return false;
           return true;
         });
-        if (pendingList.length === 0) return true;
+        const pendingDeletesList = Object.keys(delMap).map(function(k) { return delMap[k]; }).filter(function(d) {
+          return Boolean(d && d.id);
+        });
+        if (pendingList.length === 0 && pendingDeletesList.length === 0) return true;
 
         window._flushUnsyncedInFlight = true;
         try {
           const sheetsPaused = Boolean(typeof window.isSheetsAutoSyncPaused === "function" && window.isSheetsAutoSyncPaused());
-          const host = window.location.hostname;
-          const isStaticHost = Boolean(host && host.includes("github.io"));
+          const fsPaused = Boolean(window._firestoreSyncPaused || window._firestoreQuotaExhausted);
 
-          // 1. Push to Cloud Firestore first if active
-          if (!window._firestoreSyncPaused && !window._firestoreQuotaExhausted && typeof window.cloudFirestoreSaveMember === "function") {
-            for (let i = 0; i < pendingList.length; i++) {
-              try { await window.cloudFirestoreSaveMember(pendingList[i]); } catch(e) {}
+          // A. Flush pending UPSERTS to Cloud Firestore, Backend Coordinator (ALL hosts including GitHub Pages), and Google Sheets
+          if (pendingList.length > 0) {
+            let fsUpsertsOk = fsPaused;
+            if (!fsPaused && typeof window.cloudFirestoreSaveMember === "function") {
+              let okCnt = 0;
+              for (let i = 0; i < pendingList.length; i++) {
+                try {
+                  const resFs = await window.cloudFirestoreSaveMember(pendingList[i]);
+                  if (resFs && resFs.ok) okCnt++;
+                } catch(e) {}
+              }
+              if (okCnt === pendingList.length) fsUpsertsOk = true;
+            }
+
+            let backendConfirmedUpserts = false;
+            let allConfirmedIds = [];
+            if (typeof getBackendApiUrl === "function") {
+              try {
+                const authHeaders = (typeof getAuthApiHeaders === "function") ? await getAuthApiHeaders(true) : { "Content-Type": "application/json" };
+                const impCtrl = (typeof AbortController !== "undefined") ? new AbortController() : null;
+                const impTimer = impCtrl ? setTimeout(function() { try { impCtrl.abort(); } catch(_) {} }, 12000) : null;
+                let impRes;
+                try {
+                  impRes = await fetch(getBackendApiUrl("/api/members/import"), {
+                    method: "POST",
+                    headers: authHeaders,
+                    body: JSON.stringify({ members: pendingList, author: (typeof currentUser !== "undefined" && currentUser && currentUser.email) || "browser_reconcile" }),
+                    signal: impCtrl ? impCtrl.signal : undefined
+                  });
+                } finally {
+                  if (impTimer) clearTimeout(impTimer);
+                }
+                if (impRes && impRes.ok) {
+                  const impJson = await impRes.json().catch(function() { return {}; });
+                  if (impJson && impJson.success && (impJson.sheetSynced === true || sheetsPaused)) {
+                    backendConfirmedUpserts = true;
+                    // Clear when Sheets confirmed OR backend durably queued for paused DB resume catch-up
+                    allConfirmedIds = pendingList.map(function(m) { return m.id || m.recordId; });
+                  }
+                }
+              } catch(e) {}
+            }
+
+            if (!sheetsPaused && !backendConfirmedUpserts && typeof window.pushMemberToGoogleWebApp === "function") {
+              try {
+                const gsRes = await window.pushMemberToGoogleWebApp(pendingList);
+                if (gsRes && gsRes.success && gsRes.fallback !== "direct_no_cors" && fsUpsertsOk) {
+                  allConfirmedIds = pendingList.map(function(m) { return m.id || m.recordId; });
+                }
+              } catch(e) {}
+            }
+
+            if (allConfirmedIds.length > 0 && (backendConfirmedUpserts || (fsUpsertsOk && !sheetsPaused))) {
+              window.clearUnsyncedBrowserMembers(allConfirmedIds);
+              console.log("[Browser -> DB Auto-Flush] Synchronized " + allConfirmedIds.length + " pending browser member(s) across online DBs.");
             }
           }
 
-          // 2. Push to Express backend + Google Sheets (which persists JSON, Firestore & Sheets together)
-          let allConfirmedIds = [];
-          if (!isStaticHost && typeof getBackendApiUrl === "function") {
-            try {
-              const authHeaders = (typeof getAuthApiHeaders === "function") ? await getAuthApiHeaders(true) : { "Content-Type": "application/json" };
-              const impRes = await fetch(getBackendApiUrl("/api/members/import"), {
-                method: "POST",
-                headers: authHeaders,
-                body: JSON.stringify({ members: pendingList, author: (typeof currentUser !== "undefined" && currentUser && currentUser.email) || "browser_reconcile" })
-              });
-              if (impRes && impRes.ok) {
-                const impJson = await impRes.json().catch(function() { return {}; });
-                if (impJson && impJson.success && (impJson.sheetSynced === true || sheetsPaused)) {
-                  // Clear if Sheets confirmed OR Sheets is paused (backend durably queued it in pendingSheetMemberIds for resume catch-up!)
-                  allConfirmedIds = pendingList.map(function(m) { return m.id || m.recordId; });
+          // B. Flush pending DELETIONS to Cloud Firestore, Backend Coordinator (ALL hosts including GitHub Pages), and Google Sheets
+          if (pendingDeletesList.length > 0) {
+            const delIds = pendingDeletesList.map(function(d) { return d.id; });
+            let fsDeletesOk = fsPaused;
+            if (!fsPaused) {
+              try {
+                if (typeof window.cloudFirestoreBatchDeleteMembers === "function") {
+                  await window.cloudFirestoreBatchDeleteMembers(delIds, Array.isArray(records) ? records : []);
+                  fsDeletesOk = true;
+                } else if (typeof window.cloudFirestoreDeleteMember === "function") {
+                  await Promise.allSettled(delIds.map(function(did) { return window.cloudFirestoreDeleteMember(did, Array.isArray(records) ? records : []); }));
+                  fsDeletesOk = true;
                 }
-              }
-            } catch(e) {}
+              } catch(e) {}
+            }
+
+            let backendConfirmedDeletes = false;
+            if (typeof getBackendApiUrl === "function") {
+              try {
+                const delHeaders = (typeof getAuthApiHeaders === "function") ? await getAuthApiHeaders(true) : { "Content-Type": "application/json" };
+                delHeaders["Accept"] = "application/json";
+                const bdCtrl = (typeof AbortController !== "undefined") ? new AbortController() : null;
+                const bdTimer = bdCtrl ? setTimeout(function() { try { bdCtrl.abort(); } catch(_) {} }, 12000) : null;
+                let bdRes;
+                try {
+                  bdRes = await fetch(getBackendApiUrl("/api/members/batch-delete"), {
+                    method: "POST",
+                    headers: delHeaders,
+                    body: JSON.stringify({ ids: delIds, members: pendingDeletesList, permanent: true }),
+                    signal: bdCtrl ? bdCtrl.signal : undefined
+                  });
+                } finally {
+                  if (bdTimer) clearTimeout(bdTimer);
+                }
+                if (bdRes && bdRes.ok) {
+                  const bdJson = await bdRes.json().catch(function() { return {}; });
+                  if (bdJson && (bdJson.sheetDeleted !== false || sheetsPaused)) {
+                    backendConfirmedDeletes = true;
+                  }
+                }
+              } catch(e) {}
+            }
+
+            let directSheetDeletesOk = sheetsPaused || backendConfirmedDeletes;
+            if (!sheetsPaused && !backendConfirmedDeletes && typeof window.batchDeleteMembersFromGoogleWebApp === "function") {
+              try {
+                const gsDelRes = await window.batchDeleteMembersFromGoogleWebApp(delIds, pendingDeletesList);
+                if (gsDelRes && gsDelRes.success && gsDelRes.fallback !== "direct_no_cors") {
+                  directSheetDeletesOk = true;
+                }
+              } catch(e) {}
+            }
+
+            // Clear pending deletions once backend durably processed & queued them, OR both active DBs confirmed
+            if (backendConfirmedDeletes || (fsDeletesOk && directSheetDeletesOk && !fsPaused && !sheetsPaused)) {
+              window.clearPendingBrowserDeletions(delIds);
+              console.log("[Browser -> DB Auto-Flush] Synchronized " + delIds.length + " pending deletion(s) across online DBs.");
+            }
           }
 
-          if (!sheetsPaused && allConfirmedIds.length === 0 && typeof window.pushMemberToGoogleWebApp === "function") {
-            try {
-              const gsRes = await window.pushMemberToGoogleWebApp(pendingList);
-              if (gsRes && gsRes.success && gsRes.fallback !== "direct_no_cors") {
-                allConfirmedIds = pendingList.map(function(m) { return m.id || m.recordId; });
-              }
-            } catch(e) {}
-          }
-
-          if (allConfirmedIds.length > 0) {
-            window.clearUnsyncedBrowserMembers(allConfirmedIds);
-            console.log("[Browser -> DB Auto-Flush] Synchronized " + allConfirmedIds.length + " pending browser member(s) to Firestore & Google Sheets.");
-          }
           return true;
         } finally {
           window._flushUnsyncedInFlight = false;
@@ -3476,20 +3766,26 @@
             membersToMirror.unshift.apply(membersToMirror, priorityMembersToMirror);
           }
 
-          // Push any unsynced Browser/Firestore members UP to backend + Google Sheets!
+          // Push any unsynced Browser/Firestore members UP to backend + Google Sheets (ALL hosts including GitHub Pages)!
           if (membersToPushToSheetMap.size > 0) {
             const toPushList = Array.from(membersToPushToSheetMap.values());
-            const host = window.location.hostname;
-            const isStaticHost = Boolean(host && host.includes("github.io"));
             let pushedConfirmed = false;
-            if (!isStaticHost && typeof getBackendApiUrl === "function") {
+            if (typeof getBackendApiUrl === "function") {
               try {
                 const authH = (typeof getAuthApiHeaders === "function") ? await getAuthApiHeaders(true) : { "Content-Type": "application/json" };
-                const impRes = await fetch(getBackendApiUrl("/api/members/import"), {
-                  method: "POST",
-                  headers: authH,
-                  body: JSON.stringify({ members: toPushList, author: (typeof currentUser !== "undefined" && currentUser && currentUser.email) || "firestore_sheet_reconcile" })
-                });
+                const recCtrl = (typeof AbortController !== "undefined") ? new AbortController() : null;
+                const recTimer = recCtrl ? setTimeout(function() { try { recCtrl.abort(); } catch(_) {} }, 12000) : null;
+                let impRes;
+                try {
+                  impRes = await fetch(getBackendApiUrl("/api/members/import"), {
+                    method: "POST",
+                    headers: authH,
+                    body: JSON.stringify({ members: toPushList, author: (typeof currentUser !== "undefined" && currentUser && currentUser.email) || "firestore_sheet_reconcile" }),
+                    signal: recCtrl ? recCtrl.signal : undefined
+                  });
+                } finally {
+                  if (recTimer) clearTimeout(recTimer);
+                }
                 if (impRes && impRes.ok) {
                   const impData = await impRes.json().catch(function() { return {}; });
                   if (impData && impData.success && impData.sheetSynced === true) {
@@ -5785,13 +6081,16 @@
       }
     }
     @media (max-width: 768px) {
-      /* Input Font Size Rule: Prevents Mobile Safari Auto-Zoom on Form Input Focus */
-      input, select, textarea {
+      /* Input Font Size Rule: Prevents Mobile Safari Auto-Zoom on Form Input Focus (exclude checkboxes/radios/ranges) */
+      input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]), select, textarea {
         font-size: 16px !important;
         min-height: 44px;
       }
+      input[type="checkbox"], input[type="radio"] {
+        min-height: 0 !important;
+      }
       .button, .top-button, .link-button {
-        min-height: 44px;
+        min-height: 42px;
       }
     }
 
@@ -8378,6 +8677,440 @@
       .bio-fact-row {
         grid-template-columns: 1fr;
         gap: 2px;
+      }
+    }
+
+    /* =========================================================================
+       MOBILE & TABLET VISUALIZATION + 60FPS PERFORMANCE POLISH (<=1024px ONLY)
+       Desktop (>1024px) remains completely untouched.
+       ========================================================================= */
+    @media (max-width: 1024px) {
+      html, body {
+        max-width: 100vw;
+        overflow-x: clip;
+        overscroll-behavior-y: none;
+      }
+
+      /* Tabular numerals for clean, jitter-free live metrics & counters */
+      .metric-button strong,
+      .gen-group-count,
+      #overallHealthScore,
+      #upcomingBirthdaysCountBadge,
+      #mapCountInfo {
+        font-variant-numeric: tabular-nums;
+      }
+
+      /* Safe-area aware compact mobile bottom nav */
+      body {
+        padding-bottom: calc(64px + env(safe-area-inset-bottom, 0px)) !important;
+      }
+      body.viewing-tree {
+        padding-bottom: 0 !important;
+      }
+      body.viewing-tree .mobile-bottom-nav,
+      body.viewing-tree #clanUxQuickStrip,
+      body.viewing-tree #pwaMobileInstallBanner {
+        display: none !important;
+      }
+      .mobile-bottom-nav {
+        height: calc(56px + env(safe-area-inset-bottom, 0px)) !important;
+        padding-bottom: env(safe-area-inset-bottom, 0px) !important;
+        background: rgba(255, 255, 255, 0.98) !important;
+        border-top: 1px solid #d4e3d9 !important;
+        box-shadow: 0 -2px 12px rgba(4, 31, 20, 0.08) !important;
+        contain: layout style;
+      }
+      .mobile-bottom-nav-btn {
+        position: relative !important;
+        min-height: 48px !important;
+        padding: 4px 2px !important;
+        gap: 2px !important;
+        font-size: 0.67rem !important;
+        -webkit-tap-highlight-color: transparent;
+      }
+      .mobile-bottom-nav-btn.active::before {
+        content: "";
+        position: absolute;
+        top: 0;
+        left: 22%;
+        right: 22%;
+        height: 2.5px;
+        border-radius: 0 0 3px 3px;
+        background: var(--forest);
+      }
+
+      /* Collapse 2-column desktop map layout to clean full-width stack on tablets/phones */
+      #mapPageLayoutContainer {
+        grid-template-columns: 1fr !important;
+        gap: 14px !important;
+      }
+      #clanMapContainer {
+        height: 54dvh !important;
+        min-height: 340px !important;
+        max-height: 520px !important;
+      }
+
+      /* Generation View 60fps containment & responsive grid */
+      .gen-group-card {
+        contain: layout style;
+        border-radius: 12px !important;
+      }
+      .gen-group-grid {
+        grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)) !important;
+        gap: 8px !important;
+      }
+      .gen-member-tile {
+        min-height: 56px;
+        -webkit-tap-highlight-color: transparent;
+      }
+
+      /* Family Tree Studio: eliminate expensive SVG drop-shadow filters on mobile GPUs & ensure native pinch/pan */
+      #treePage svg [filter],
+      #treeWorkspace svg [filter],
+      .d3-node-card-bg,
+      .d3-node-group {
+        filter: none !important;
+      }
+      #treeWorkspace svg,
+      .d3-tree-svg,
+      #treeViewport {
+        touch-action: none !important;
+        -webkit-user-select: none;
+        user-select: none;
+      }
+      #treeStudioTopbar {
+        min-height: 46px !important;
+        max-height: 48px !important;
+        padding: 4px 8px !important;
+      }
+      .tree-top-action-btn {
+        min-height: 34px !important;
+        padding: 5px 8px !important;
+        font-size: 0.74rem !important;
+        -webkit-tap-highlight-color: transparent;
+      }
+
+      /* Prevent background scroll bleed on modals and drawers */
+      .modal, .member-drawer-overlay {
+        overscroll-behavior: contain;
+      }
+      .modal-box, .member-drawer-panel {
+        overscroll-behavior: contain;
+        -webkit-overflow-scrolling: touch;
+      }
+    }
+
+    @media (max-width: 768px) {
+      /* Compact sticky topbar keeps aggregate mobile sticky chrome <= 15% of viewport height */
+      .topbar {
+        box-shadow: 0 2px 10px rgba(4, 31, 20, 0.16) !important;
+      }
+      .topbar-inner {
+        padding: 6px 10px !important;
+        min-height: 0 !important;
+        gap: 5px !important;
+      }
+      .brand {
+        gap: 8px !important;
+        margin-bottom: 0 !important;
+        font-size: 0.88rem !important;
+        font-weight: 800 !important;
+        line-height: 1.15 !important;
+      }
+      .brand-mark {
+        width: 32px !important;
+        height: 32px !important;
+        min-width: 32px !important;
+        flex-shrink: 0 !important;
+      }
+      .brand-mark img {
+        width: 32px !important;
+        height: 32px !important;
+      }
+      .brand small {
+        display: none !important;
+      }
+      .commandbar #globalNavSearchInput {
+        height: 38px !important;
+        min-height: 38px !important;
+        font-size: 16px !important;
+        padding: 6px 64px 6px 34px !important;
+        border-radius: 9px !important;
+      }
+      .mobile-menu-toggle {
+        height: 38px !important;
+        min-height: 38px !important;
+        padding: 6px 12px !important;
+        border-radius: 9px !important;
+      }
+      #globalSearchResults {
+        max-height: 60dvh !important;
+        border-radius: 10px !important;
+      }
+
+      /* Cleaner main shell & hero rhythm on phones */
+      .shell {
+        width: calc(100% - 16px) !important;
+      }
+      main.shell {
+        padding: 6px 0 18px !important;
+      }
+      .hero {
+        padding: 18px 15px !important;
+        border-radius: 12px !important;
+        margin-bottom: 12px !important;
+      }
+      .hero .eyebrow {
+        font-size: 0.66rem !important;
+        margin-bottom: 6px !important;
+      }
+      .hero h1 {
+        font-size: clamp(1.45rem, 6.2vw, 1.9rem) !important;
+        line-height: 1.12 !important;
+        margin-bottom: 8px !important;
+      }
+      .hero p {
+        font-size: 0.86rem !important;
+        line-height: 1.48 !important;
+        margin-bottom: 14px !important;
+      }
+      .hero-actions {
+        display: grid !important;
+        grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+        gap: 8px !important;
+      }
+      .hero-actions .button {
+        min-height: 42px !important;
+        padding: 8px 10px !important;
+        font-size: 0.76rem !important;
+        line-height: 1.2 !important;
+        text-align: center !important;
+        justify-content: center !important;
+      }
+
+      /* Compact dashboard cards on phones */
+      #syncDashboardSection,
+      #upcomingBirthdaysSection,
+      #dataHealthMonitorSection {
+        margin: 12px 0 !important;
+        padding: 14px !important;
+        border-radius: 12px !important;
+      }
+      #syncDashboardSection h3,
+      #upcomingBirthdaysSection h3,
+      #dataHealthMonitorSection h3 {
+        font-size: 0.98rem !important;
+      }
+      #upcomingBirthdaysList {
+        grid-template-columns: 1fr !important;
+        gap: 10px !important;
+      }
+
+      /* Crisp Metrics Grid */
+      .metrics {
+        grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+        gap: 8px !important;
+        margin: 12px 0 !important;
+      }
+      .metric-button {
+        padding: 12px 10px !important;
+        border-radius: 10px !important;
+        min-height: 68px !important;
+      }
+      .metric-button strong {
+        font-size: 1.35rem !important;
+        line-height: 1.15 !important;
+      }
+      .metric-button span {
+        font-size: 0.72rem !important;
+      }
+
+      /* Catalogue Toolbar & Segmented 3-Way View Switcher */
+      .catalogue-toolbar-wrap {
+        padding: 10px !important;
+        border-radius: 10px !important;
+        gap: 8px !important;
+      }
+      .catalogue-toolbar-top {
+        flex-direction: column !important;
+        align-items: stretch !important;
+        gap: 8px !important;
+      }
+      .catalogue-toolbar-top > div:last-child {
+        display: flex !important;
+        flex-wrap: nowrap !important;
+        overflow-x: auto !important;
+        -webkit-overflow-scrolling: touch !important;
+        scrollbar-width: none !important;
+        gap: 6px !important;
+        padding-bottom: 2px !important;
+      }
+      .catalogue-toolbar-top > div:last-child::-webkit-scrollbar {
+        display: none !important;
+      }
+      .catalogue-toolbar-top > div:last-child .button {
+        flex-shrink: 0 !important;
+        min-height: 36px !important;
+        padding: 6px 10px !important;
+        font-size: 0.73rem !important;
+        white-space: nowrap !important;
+      }
+      .catalogue-view-row {
+        flex-direction: column !important;
+        align-items: stretch !important;
+        gap: 6px !important;
+      }
+      .catalogue-view-label {
+        display: none !important;
+      }
+      .catalogue-view-switcher {
+        display: grid !important;
+        grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
+        gap: 4px !important;
+        width: 100% !important;
+      }
+      .catalogue-view-btn {
+        min-height: 40px !important;
+        padding: 7px 6px !important;
+        font-size: 0.74rem !important;
+        justify-content: center !important;
+        text-align: center !important;
+        white-space: nowrap !important;
+      }
+
+      /* Member Cards: clean hierarchy & generous touch actions */
+      .profiles {
+        gap: 10px !important;
+      }
+      .profile {
+        border-radius: 12px !important;
+      }
+      .profile-body {
+        padding: 13px !important;
+      }
+      .profile-top h3 {
+        font-size: 0.98rem !important;
+        line-height: 1.25 !important;
+      }
+      .profile .data {
+        gap: 5px 10px !important;
+        font-size: 0.8rem !important;
+      }
+      .profile-footer {
+        padding: 10px 13px !important;
+        gap: 6px !important;
+      }
+      .profile-footer .link-button {
+        min-height: 38px !important;
+        padding: 7px 11px !important;
+        font-size: 0.76rem !important;
+        flex: 1 1 auto;
+        justify-content: center;
+      }
+
+      /* Generation View on phones */
+      .gen-group-header {
+        padding: 10px 12px !important;
+      }
+      .gen-group-grid {
+        grid-template-columns: 1fr !important;
+        padding: 8px !important;
+        gap: 7px !important;
+      }
+
+      /* Crisp bottom-sheet modals on phones */
+      .modal {
+        padding: 0 !important;
+        align-items: flex-end !important;
+      }
+      .modal-box {
+        width: 100% !important;
+        max-width: 100% !important;
+        max-height: 94dvh !important;
+        border-radius: 16px 16px 0 0 !important;
+        padding: 16px 14px calc(18px + env(safe-area-inset-bottom, 0px)) !important;
+      }
+      .member-drawer-panel {
+        height: 92dvh !important;
+        max-height: 92dvh !important;
+        padding-bottom: env(safe-area-inset-bottom, 0px);
+      }
+
+      /* Map filter bar clean wrapping */
+      #mapPage #mapSearchInput,
+      #mapPage #mapBranchFilter {
+        min-width: 0 !important;
+        flex: 1 1 160px !important;
+        width: 100% !important;
+      }
+
+      /* Floating tree toolbar clear of safe-area & search bar */
+      .d3-tree-floating-toolbar {
+        bottom: calc(50px + env(safe-area-inset-bottom, 0px)) !important;
+      }
+      .d3-tree-search-panel.is-minimized ~ .d3-tree-floating-toolbar {
+        bottom: calc(12px + env(safe-area-inset-bottom, 0px)) !important;
+      }
+      .d3-floating-btn {
+        min-height: 34px !important;
+        padding: 5px 9px !important;
+      }
+    }
+
+    @media (max-width: 480px) {
+      /* Keep Line View cleanly legible on compact phones without tiny 9px text */
+      .line-view {
+        gap: 5px !important;
+      }
+      .line-view .line-member {
+        padding: 8px 9px !important;
+        border-radius: 9px !important;
+        row-gap: 4px !important;
+        column-gap: 6px !important;
+      }
+      .line-view .line-member .line-member-photo {
+        width: 32px !important;
+        min-width: 32px !important;
+        height: 32px !important;
+        min-height: 32px !important;
+      }
+      .line-view .line-member .lm-col-identity strong {
+        font-size: 0.84rem !important;
+        line-height: 1.2 !important;
+      }
+      .line-view .line-member .lm-id-row .member-number {
+        font-size: 0.63rem !important;
+        padding: 1px 5px !important;
+      }
+      .line-view .line-member .lm-col-branch > div,
+      .line-view .line-member .lm-col-dob > div,
+      .line-view .line-member .lm-col-role > div,
+      .line-view .line-member .lm-col-location > div {
+        font-size: 0.72rem !important;
+        line-height: 1.25 !important;
+      }
+      .line-view .line-member .lm-col-status span {
+        font-size: 0.64rem !important;
+        padding: 2px 6px !important;
+      }
+      .line-view .line-member .lm-col-actions .button {
+        font-size: 0.68rem !important;
+        padding: 4px 8px !important;
+        min-height: 30px !important;
+        border-radius: 6px !important;
+      }
+      .line-view .line-member .line-member-checkbox {
+        width: 18px !important;
+        height: 18px !important;
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after {
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.01ms !important;
+        scroll-behavior: auto !important;
       }
     }
   </style>
@@ -12544,17 +13277,18 @@ function doGet(e) {
           chunks.push(sanitizedAll.slice(ci, ci + CHUNK_SIZE));
         }
 
-        if (isStaticHost || typeof getBackendApiUrl !== "function") {
+        if (typeof getBackendApiUrl !== "function") {
           for (var sIdx = 0; sIdx < chunks.length; sIdx++) {
             var directChunk = chunks[sIdx].length === 1 && !isArray ? chunks[sIdx][0] : chunks[sIdx];
             await directPushToGoogleWebApp(webAppUrl, directChunk);
           }
           console.log("Pushed to Google Sheets Web App directly (no-cors mode)");
-          return { success: true, count: sanitizedAll.length };
+          return { success: true, fallback: "direct_no_cors", count: sanitizedAll.length };
         }
 
         var pushHeaders = (typeof getAuthApiHeaders === "function") ? await getAuthApiHeaders(true) : { "Content-Type": "application/json" };
         var lastResult = { success: true, count: sanitizedAll.length };
+        var pushTimeoutMs = isStaticHost ? 11000 : 15000;
 
         for (var idx = 0; idx < chunks.length; idx++) {
           var chunk = chunks[idx];
@@ -12568,7 +13302,7 @@ function doGet(e) {
           for (var attempt = 0; attempt < 2; attempt++) {
             try {
               var pushCtrl = (typeof AbortController !== "undefined") ? new AbortController() : null;
-              var pushTimer = pushCtrl ? setTimeout(function() { try { pushCtrl.abort(); } catch(_) {} }, 15000) : null;
+              var pushTimer = pushCtrl ? setTimeout(function() { try { pushCtrl.abort(); } catch(_) {} }, pushTimeoutMs) : null;
               var res;
               try {
                 res = await fetch(getBackendApiUrl("/api/sheets/push"), {
@@ -12608,7 +13342,7 @@ function doGet(e) {
           }
 
           if (!chunkOk) {
-            // Graceful direct fallback when backend proxy returned a transient HTML gateway error
+            // Graceful direct fallback when backend proxy is unreachable or returned a transient gateway error
             try {
               var fallbackPayload = (chunk.length === 1 && !isArray) ? chunk[0] : chunk;
               await directPushToGoogleWebApp(webAppUrl, fallbackPayload);
@@ -12637,7 +13371,7 @@ function doGet(e) {
         var host = window.location.hostname;
         var isStaticHost = host && host.includes("github.io");
         var controller = new AbortController();
-        var timeout = setTimeout(function() { controller.abort(); }, 15000);
+        var timeout = setTimeout(function() { controller.abort(); }, isStaticHost ? 11000 : 15000);
 
         var rec = memberObj || (typeof findRecord === "function" ? findRecord(id) : null) || (typeof records !== "undefined" && Array.isArray(records) ? records.find(function(r) { return r && (r.id === id || r.recordId === id); }) : null);
         var cNum = rec ? (rec.clanMemberNumber || rec["Clan Member Number"] || "") : "";
@@ -12652,40 +13386,41 @@ function doGet(e) {
           return Boolean(v && String(v).trim());
         });
 
-        if (!isStaticHost && typeof getBackendApiUrl === "function") {
-          var delHeaders = (typeof getAuthApiHeaders === "function") ? await getAuthApiHeaders(true) : { "Content-Type": "application/json" };
-          var res = await fetch(getBackendApiUrl("/api/sheets/delete"), {
-            method: "POST",
-            headers: delHeaders,
-            body: JSON.stringify({
-              webAppUrl: webAppUrl,
-              id: idsToMatch.join(",") || id,
-              clanMemberNumber: cNum,
-              email: emailVal,
-              firstName: firstNameVal,
-              lastName: lastNameVal,
-              name: fullNameVal,
-              ids: idsToMatch,
-              action: "delete"
-            }),
-            signal: controller.signal
-          });
-          clearTimeout(timeout);
-          var parsedDel = await parseSheetsProxyResponse(res);
-          if (parsedDel.isJson && parsedDel.data) {
-            console.log("Deleted member from Google Sheets via Proxy:", parsedDel.data);
-            return parsedDel.data;
+        if (typeof getBackendApiUrl === "function") {
+          try {
+            var delHeaders = (typeof getAuthApiHeaders === "function") ? await getAuthApiHeaders(true) : { "Content-Type": "application/json" };
+            var res = await fetch(getBackendApiUrl("/api/sheets/delete"), {
+              method: "POST",
+              headers: delHeaders,
+              body: JSON.stringify({
+                webAppUrl: webAppUrl,
+                id: idsToMatch.join(",") || id,
+                clanMemberNumber: cNum,
+                email: emailVal,
+                firstName: firstNameVal,
+                lastName: lastNameVal,
+                name: fullNameVal,
+                ids: idsToMatch,
+                action: "delete"
+              }),
+              signal: controller.signal
+            });
+            clearTimeout(timeout);
+            var parsedDel = await parseSheetsProxyResponse(res);
+            if (res.ok && parsedDel.isJson && parsedDel.data && parsedDel.data.success !== false) {
+              console.log("Deleted member from Google Sheets via Proxy:", parsedDel.data);
+              return parsedDel.data;
+            }
+          } catch (proxyDelErr) {
+            clearTimeout(timeout);
+            console.warn("Google Web App proxy delete notice, falling back to direct:", proxyDelErr);
           }
-          var fallbackDelUrl = webAppUrl + "?action=delete&id=" + encodeURIComponent(id || "") + "&clanMemberNumber=" + encodeURIComponent(cNum) + "&email=" + encodeURIComponent(emailVal) + "&ids=" + encodeURIComponent(idsToMatch.join(","));
-          await fetch(fallbackDelUrl, { method: "GET", mode: "no-cors" });
-          return { success: true, fallback: "direct_no_cors" };
         } else {
-          var url = webAppUrl + "?action=delete&id=" + encodeURIComponent(id || "") + "&clanMemberNumber=" + encodeURIComponent(cNum) + "&email=" + encodeURIComponent(emailVal) + "&ids=" + encodeURIComponent(idsToMatch.join(","));
-          await fetch(url, { method: "GET", mode: "no-cors", signal: controller.signal });
           clearTimeout(timeout);
-          console.log("Deleted member from Google Sheets directly (no-cors mode):", id || cNum || emailVal);
-          return { success: true };
         }
+        var fallbackDelUrl = webAppUrl + "?action=delete&id=" + encodeURIComponent(id || "") + "&clanMemberNumber=" + encodeURIComponent(cNum) + "&email=" + encodeURIComponent(emailVal) + "&ids=" + encodeURIComponent(idsToMatch.join(","));
+        await fetch(fallbackDelUrl, { method: "GET", mode: "no-cors" });
+        return { success: true, fallback: "direct_no_cors" };
       } catch (err) {
         console.warn("Google Web App delete notice (non-blocking):", err);
         return { success: false, error: err.message };
@@ -12701,7 +13436,7 @@ function doGet(e) {
         var host = window.location.hostname;
         var isStaticHost = host && host.includes("github.io");
         var controller = new AbortController();
-        var timeout = setTimeout(function() { controller.abort(); }, 45000);
+        var timeout = setTimeout(function() { controller.abort(); }, isStaticHost ? 15000 : 45000);
 
         var expandedIds = new Set();
         var recsList = Array.isArray(memberObjects) ? memberObjects : [];
@@ -12735,28 +13470,30 @@ function doGet(e) {
         });
         var allIdsArray = Array.from(expandedIds).filter(Boolean);
 
-        if (!isStaticHost && typeof getBackendApiUrl === "function") {
-          var batchDelHeaders = (typeof getAuthApiHeaders === "function") ? await getAuthApiHeaders(true) : { "Content-Type": "application/json" };
-          var res = await fetch(getBackendApiUrl("/api/sheets/delete"), {
-            method: "POST",
-            headers: batchDelHeaders,
-            body: JSON.stringify({ webAppUrl: webAppUrl, id: allIdsArray.join(","), ids: allIdsArray, action: "delete" }),
-            signal: controller.signal
-          });
-          clearTimeout(timeout);
-          var parsedBatchDel = await parseSheetsProxyResponse(res);
-          if (parsedBatchDel.isJson && parsedBatchDel.data) {
-            return parsedBatchDel.data;
+        if (typeof getBackendApiUrl === "function") {
+          try {
+            var batchDelHeaders = (typeof getAuthApiHeaders === "function") ? await getAuthApiHeaders(true) : { "Content-Type": "application/json" };
+            var res = await fetch(getBackendApiUrl("/api/sheets/delete"), {
+              method: "POST",
+              headers: batchDelHeaders,
+              body: JSON.stringify({ webAppUrl: webAppUrl, id: allIdsArray.join(","), ids: allIdsArray, action: "delete" }),
+              signal: controller.signal
+            });
+            clearTimeout(timeout);
+            var parsedBatchDel = await parseSheetsProxyResponse(res);
+            if (res.ok && parsedBatchDel.isJson && parsedBatchDel.data && parsedBatchDel.data.success !== false) {
+              return parsedBatchDel.data;
+            }
+          } catch (proxyBatchErr) {
+            clearTimeout(timeout);
+            console.warn("Google Web App proxy batch delete notice, falling back to direct:", proxyBatchErr);
           }
-          var fallbackBatchUrl = webAppUrl + "?action=delete&id=" + encodeURIComponent(allIdsArray.join(",")) + "&ids=" + encodeURIComponent(allIdsArray.join(","));
-          await fetch(fallbackBatchUrl, { method: "GET", mode: "no-cors" });
-          return { success: true, count: allIdsArray.length, fallback: "direct_no_cors" };
         } else {
-          var url = webAppUrl + "?action=delete&id=" + encodeURIComponent(allIdsArray.join(",")) + "&ids=" + encodeURIComponent(allIdsArray.join(","));
-          await fetch(url, { method: "GET", mode: "no-cors", signal: controller.signal });
           clearTimeout(timeout);
-          return { success: true, count: allIdsArray.length };
         }
+        var fallbackBatchUrl = webAppUrl + "?action=delete&id=" + encodeURIComponent(allIdsArray.join(",")) + "&ids=" + encodeURIComponent(allIdsArray.join(","));
+        await fetch(fallbackBatchUrl, { method: "GET", mode: "no-cors" });
+        return { success: true, count: allIdsArray.length, fallback: "direct_no_cors" };
       } catch (err) {
         console.warn("Google Web App batch delete notice (non-blocking):", err);
         return { success: false, error: err.message };
@@ -13167,18 +13904,26 @@ function doGet(e) {
         var host = window.location.hostname;
         var isStaticHost = host && host.includes("github.io");
 
-        // 1. Try server-side proxy first (with auth headers) to bypass browser CORS and preserve server access controls
-        if (!isStaticHost && typeof getBackendApiUrl === "function") {
+        // 1. Try server-side proxy first (on ALL hosts including GitHub Pages, with fast timeout and direct Apps Script fallback)
+        if (typeof getBackendApiUrl === "function") {
           try {
             var proxyHeaders = (typeof getAuthApiHeaders === "function")
               ? await getAuthApiHeaders(true)
               : { "Content-Type": "application/json" };
-            var proxyRes = await fetch(getBackendApiUrl("/api/sheets/fetch-csv"), {
-              method: "POST",
-              headers: proxyHeaders,
-              body: JSON.stringify({ url: fetchUrl }),
-              cache: "no-store"
-            });
+            var fetchCtrl = (typeof AbortController !== "undefined") ? new AbortController() : null;
+            var fetchTimer = fetchCtrl ? setTimeout(function() { try { fetchCtrl.abort(); } catch(_) {} }, isStaticHost ? 10000 : 18000) : null;
+            var proxyRes;
+            try {
+              proxyRes = await fetch(getBackendApiUrl("/api/sheets/fetch-csv"), {
+                method: "POST",
+                headers: proxyHeaders,
+                body: JSON.stringify({ url: fetchUrl }),
+                cache: "no-store",
+                signal: fetchCtrl ? fetchCtrl.signal : undefined
+              });
+            } finally {
+              if (fetchTimer) clearTimeout(fetchTimer);
+            }
             var pData = await proxyRes.json().catch(function() { return null; });
             if (proxyRes.ok && pData && pData.success !== false) {
               if (pData.isJson && Array.isArray(pData.data)) {
@@ -13187,8 +13932,8 @@ function doGet(e) {
               if (pData.csv || pData.text) {
                 csvTextContent = pData.csv || pData.text;
               }
-            } else if (proxyRes.status === 401 || proxyRes.status === 403) {
-              // On Express hosts, unprivileged viewers should rely on server-synced /api/members rather than raw direct Sheet reads
+            } else if (!isStaticHost && (proxyRes.status === 401 || proxyRes.status === 403)) {
+              // On Express hosts, unprivileged viewers rely on server-synced /api/members rather than raw direct Sheet reads
               if (isSilent) {
                 window._isSyncingFromSheet = false;
                 return { skipped: true, reason: "viewer_server_synced" };
@@ -13198,7 +13943,7 @@ function doGet(e) {
               console.warn("Proxy CSV fetch returned non-OK, falling back to direct Google Sheet fetch:", proxyRes.status, pData && pData.error);
             }
           } catch (proxyErr) {
-            if (!isSilent && proxyErr && /Sign in as an Administrator/i.test(String(proxyErr.message || ""))) {
+            if (!isStaticHost && !isSilent && proxyErr && /Sign in as an Administrator/i.test(String(proxyErr.message || ""))) {
               throw proxyErr;
             }
             console.warn("Proxy CSV fetch notice, trying direct Google Sheet fallback:", proxyErr);
@@ -13804,17 +14549,24 @@ function doGet(e) {
             }
           }
 
-          // Authoritatively delete purged members from Backend API
-          if (!isStaticHost && typeof getBackendApiUrl === "function") {
+          // Authoritatively delete purged members from Backend API (ALL hosts including GitHub Pages)
+          if (typeof getBackendApiUrl === "function") {
             try {
-              var token = localStorage.getItem("siara_session_token") || sessionStorage.getItem("siara_session_token") || "";
-              var delH = { "Content-Type": "application/json" };
-              if (token) delH["Authorization"] = "Bearer " + token;
-              await fetch(getBackendApiUrl("/api/members/batch-delete"), {
-                method: "POST",
-                headers: delH,
-                body: JSON.stringify({ ids: deletedFromSheetIds, permanent: true })
-              });
+              var delH = (typeof getAuthApiHeaders === "function")
+                ? await getAuthApiHeaders(true)
+                : { "Content-Type": "application/json" };
+              var shDelCtrl = (typeof AbortController !== "undefined") ? new AbortController() : null;
+              var shDelTimer = shDelCtrl ? setTimeout(function() { try { shDelCtrl.abort(); } catch(_) {} }, 12000) : null;
+              try {
+                await fetch(getBackendApiUrl("/api/members/batch-delete"), {
+                  method: "POST",
+                  headers: delH,
+                  body: JSON.stringify({ ids: deletedFromSheetIds, permanent: true }),
+                  signal: shDelCtrl ? shDelCtrl.signal : undefined
+                });
+              } finally {
+                if (shDelTimer) clearTimeout(shDelTimer);
+              }
             } catch (bDelErr) {
               console.warn("[syncFromGoogleSheetUrl] Backend batch delete notice:", bDelErr);
             }
@@ -13897,7 +14649,7 @@ function doGet(e) {
             window.refreshOpenProfileModalFromRecords();
           }
 
-          if (!isStaticHost && typeof getBackendApiUrl === "function" && typeof canCurrentUserAddMembers === "function" && canCurrentUserAddMembers()) {
+          if (typeof getBackendApiUrl === "function" && typeof canCurrentUserAddMembers === "function" && canCurrentUserAddMembers()) {
             (async function() {
               try {
                 var syncHdrs = (typeof getAuthApiHeaders === "function") ? await getAuthApiHeaders(true) : { "Content-Type": "application/json" };
@@ -17491,11 +18243,23 @@ SiaraMaina Clan Council & Administration`;
           headers["If-None-Match"] = window._lastMembersApiEtag;
         }
 
-        // Skip API fetch on static GitHub Pages hosting; go directly to Cloud Firestore / Sheet authority
-        if (!isStaticHost) {
+        // Fetch authoritative unified dataset from live backend on ALL hosts (including GitHub Pages),
+        // with clean timeout and seamless fallback to direct Cloud Firestore / Google Sheets below if unreachable.
+        if (typeof getBackendApiUrl === "function") {
           try {
             var membersEndpoint = (opts && opts.skipSheetPoll) ? "/api/members?skipSheet=1" : (forceLoad ? "/api/members?fresh=1" : "/api/members");
-            var resp = await fetch(getBackendApiUrl(membersEndpoint), { headers: headers, cache: "no-store" });
+            var loadCtrl = (typeof AbortController !== "undefined") ? new AbortController() : null;
+            var loadTimer = loadCtrl ? setTimeout(function() { try { loadCtrl.abort(); } catch(_) {} }, isStaticHost ? 10000 : 20000) : null;
+            var resp;
+            try {
+              resp = await fetch(getBackendApiUrl(membersEndpoint), {
+                headers: headers,
+                cache: "no-store",
+                signal: loadCtrl ? loadCtrl.signal : undefined
+              });
+            } finally {
+              if (loadTimer) clearTimeout(loadTimer);
+            }
             if (resp.status === 304) {
               notModified = true;
               loadedOk = true;
@@ -17673,7 +18437,7 @@ SiaraMaina Clan Council & Administration`;
                 }
 
                 // If server responded before finishing its Google Sheet poll on cold start, schedule one fresh follow-up fetch
-                if (!sheetsIsAuthoritative && !isStaticHost && !(typeof window.isSheetsAutoSyncPaused === "function" && window.isSheetsAutoSyncPaused()) && !window._deferredAuthSheetRetryDone) {
+                if (!sheetsIsAuthoritative && !(typeof window.isSheetsAutoSyncPaused === "function" && window.isSheetsAutoSyncPaused()) && !window._deferredAuthSheetRetryDone) {
                   window._deferredAuthSheetRetryDone = true;
                   setTimeout(function() {
                     window._lastMembersApiEtag = null;
@@ -18075,40 +18839,56 @@ SiaraMaina Clan Council & Administration`;
             showToast("✅ Successfully deleted " + ids.length + " member(s).", "success");
           }
 
-          // Authoritative sync: Express backend handles serialized Google Sheets deletion (zero lock contention), with static-host fallback
+          // Track pending deletions durably in browser storage until confirmed across online DBs / backend queue
+          if (typeof window.trackPendingBrowserDeletions === "function") {
+            window.trackPendingBrowserDeletions(recsToDelete.length > 0 ? recsToDelete : ids);
+          }
+
+          // Authoritative sync: live backend coordinator handles serialized Google Sheets deletion, paused-DB queueing & SSE broadcast across ALL hosts (including GitHub Pages)
           (async function() {
             var backendDeleted = false;
-            var host = window.location.hostname;
-            var isStaticHost = host && host.includes("github.io");
+            var fsDeleted = false;
+            var sheetsPausedNow = Boolean(typeof window.isSheetsAutoSyncPaused === "function" && window.isSheetsAutoSyncPaused());
+            var fsPausedNow = Boolean(window._firestoreSyncPaused || window._firestoreQuotaExhausted);
 
             await Promise.allSettled([
-              // 1. Express backend batch-delete API (broadcasts doc_change via SSE AND immediately executes serialized Google Sheets delete)
+              // 1. Live backend batch-delete API (broadcasts doc_change via SSE, queues for paused DB, AND immediately executes serialized Google Sheets delete)
               (async function() {
-                if (!isStaticHost && typeof getBackendApiUrl === "function") {
+                if (typeof getBackendApiUrl === "function") {
                   try {
                     var headers = (typeof getAuthApiHeaders === "function")
                       ? await getAuthApiHeaders(true)
                       : { "Content-Type": "application/json" };
                     headers["Accept"] = "application/json";
-                    var resp = await fetch(getBackendApiUrl("/api/members/batch-delete"), {
-                      method: "POST",
-                      headers: headers,
-                      body: JSON.stringify({ ids: ids, members: recsToDelete, permanent: true })
-                    });
+                    var bdCtrl = (typeof AbortController !== "undefined") ? new AbortController() : null;
+                    var bdTimer = bdCtrl ? setTimeout(function() { try { bdCtrl.abort(); } catch(_) {} }, 15000) : null;
+                    var resp;
+                    try {
+                      resp = await fetch(getBackendApiUrl("/api/members/batch-delete"), {
+                        method: "POST",
+                        headers: headers,
+                        body: JSON.stringify({ ids: ids, members: recsToDelete, permanent: true }),
+                        signal: bdCtrl ? bdCtrl.signal : undefined
+                      });
+                    } finally {
+                      if (bdTimer) clearTimeout(bdTimer);
+                    }
                     if (resp && resp.ok) {
                       var delJson = {};
                       try { delJson = await resp.json(); } catch(e) {}
-                      if (delJson.sheetDeleted !== false) backendDeleted = true;
+                      if (delJson.sheetDeleted !== false || sheetsPausedNow) backendDeleted = true;
                     }
                   } catch(bErr) {}
                 }
               })(),
-              // 2. Cloud Firestore batch deletion
+              // 2. Cloud Firestore batch deletion (when Firestore is active)
               (async function() {
-                if (typeof window.cloudFirestoreBatchDeleteMembers === "function") {
+                if (!fsPausedNow && typeof window.cloudFirestoreBatchDeleteMembers === "function") {
                   await window.cloudFirestoreBatchDeleteMembers(ids, records, deletedRecordsMap);
-                } else if (typeof window.cloudFirestoreDeleteMember === "function") {
+                  fsDeleted = true;
+                } else if (!fsPausedNow && typeof window.cloudFirestoreDeleteMember === "function") {
                   await Promise.allSettled(ids.map(id => window.cloudFirestoreDeleteMember(id, records)));
+                  fsDeleted = true;
                 }
               })(),
               // 3. Cross-tab BroadcastChannel
@@ -18126,13 +18906,20 @@ SiaraMaina Clan Council & Administration`;
               })()
             ]);
 
-            // Only call browser-side Google Sheets delete fallback on static hosts or when backend failed
-            if (!backendDeleted) {
+            // Direct Google Sheets delete fallback ONLY when Sheets is active and backend did not confirm
+            var directSheetOk = false;
+            if (!backendDeleted && !sheetsPausedNow) {
               if (typeof window.batchDeleteMembersFromGoogleWebApp === "function") {
-                try { await window.batchDeleteMembersFromGoogleWebApp(ids, recsToDelete); } catch(e) {}
+                try {
+                  var gsDel = await window.batchDeleteMembersFromGoogleWebApp(ids, recsToDelete);
+                  if (gsDel && gsDel.success && gsDel.fallback !== "direct_no_cors") directSheetOk = true;
+                } catch(e) {}
               } else if (typeof window.deleteMemberFromGoogleWebApp === "function") {
                 await Promise.allSettled(recsToDelete.map(r => window.deleteMemberFromGoogleWebApp(r.id, r.email, fullName(r), r)));
               }
+            }
+            if ((backendDeleted || (fsDeleted && directSheetOk && !fsPausedNow && !sheetsPausedNow)) && typeof window.clearPendingBrowserDeletions === "function") {
+              window.clearPendingBrowserDeletions(ids);
             }
             console.log("✓ Batch deletion of " + ids.length + " members propagated cleanly.");
           })();
@@ -18210,16 +18997,21 @@ SiaraMaina Clan Council & Administration`;
             showToast("🗑️ Member deleted successfully.", "success");
           }
 
-          // 3. Authoritative deletion sync (Express backend handles serialized Google Sheets delete; browser fallback only if static/offline)
+          if (typeof window.trackPendingBrowserDeletions === "function") {
+            window.trackPendingBrowserDeletions([record || id]);
+          }
+
+          // 3. Authoritative deletion sync across ALL hosts (including GitHub Pages): live backend + Cloud Firestore + direct Google Sheets fallback
           (async function() {
             var backendDeleted = false;
-            var host = window.location.hostname;
-            var isStaticHost = host && host.includes("github.io");
+            var fsDeleted = false;
+            var sheetsPausedNow = Boolean(typeof window.isSheetsAutoSyncPaused === "function" && window.isSheetsAutoSyncPaused());
+            var fsPausedNow = Boolean(window._firestoreSyncPaused || window._firestoreQuotaExhausted);
 
             await Promise.allSettled([
-              // A. Express backend deletion (broadcasts doc_change via SSE AND immediately executes serialized Google Sheets delete)
+              // A. Live backend deletion (broadcasts doc_change via SSE, queues for paused DB, AND immediately executes serialized Google Sheets delete)
               (async function() {
-                if (!isStaticHost && typeof getBackendApiUrl === "function") {
+                if (typeof getBackendApiUrl === "function") {
                   try {
                     var delHeaders = (typeof getAuthApiHeaders === "function")
                       ? await getAuthApiHeaders(true)
@@ -18230,30 +19022,46 @@ SiaraMaina Clan Council & Administration`;
                     var fnParam = (record && record.firstName) ? "&firstName=" + encodeURIComponent(record.firstName) : "";
                     var mnParam = (record && record.middleName) ? "&middleName=" + encodeURIComponent(record.middleName) : "";
                     var lnParam = (record && record.lastName) ? "&lastName=" + encodeURIComponent(record.lastName) : "";
-                    var resp = await fetch(getBackendApiUrl("/api/members?id=" + encodeURIComponent(id) + "&permanent=true" + cNumParam + emailParam + fnParam + mnParam + lnParam), {
-                      method: "DELETE",
-                      headers: delHeaders
-                    });
+                    var delCtrl = (typeof AbortController !== "undefined") ? new AbortController() : null;
+                    var delTimer = delCtrl ? setTimeout(function() { try { delCtrl.abort(); } catch(_) {} }, 15000) : null;
+                    var resp;
+                    try {
+                      resp = await fetch(getBackendApiUrl("/api/members?id=" + encodeURIComponent(id) + "&permanent=true" + cNumParam + emailParam + fnParam + mnParam + lnParam), {
+                        method: "DELETE",
+                        headers: delHeaders,
+                        signal: delCtrl ? delCtrl.signal : undefined
+                      });
+                    } finally {
+                      if (delTimer) clearTimeout(delTimer);
+                    }
                     if (resp && resp.ok) {
                       var delJson = {};
                       try { delJson = await resp.json(); } catch(e) {}
-                      if (delJson.sheetDeleted !== false) backendDeleted = true;
+                      if (delJson.sheetDeleted !== false || sheetsPausedNow) backendDeleted = true;
                     }
                   } catch(bErr) {}
                 }
               })(),
-              // B. Cloud Firestore permanent deletion
+              // B. Cloud Firestore permanent deletion (when Firestore is active)
               (async function() {
-                if (typeof window.cloudFirestoreDeleteMember === "function") {
+                if (!fsPausedNow && typeof window.cloudFirestoreDeleteMember === "function") {
                   await window.cloudFirestoreDeleteMember(id, records);
+                  fsDeleted = true;
                 }
               })()
             ]);
 
-            if (!backendDeleted) {
+            var directSheetOk = false;
+            if (!backendDeleted && !sheetsPausedNow) {
               if (typeof window.deleteMemberFromGoogleWebApp === "function") {
-                try { await window.deleteMemberFromGoogleWebApp(id, record ? record.email : "", displayName, record); } catch(e) {}
+                try {
+                  var gsRes = await window.deleteMemberFromGoogleWebApp(id, record ? record.email : "", displayName, record);
+                  if (gsRes && gsRes.success && gsRes.fallback !== "direct_no_cors") directSheetOk = true;
+                } catch(e) {}
               }
+            }
+            if ((backendDeleted || (fsDeleted && directSheetOk && !fsPausedNow && !sheetsPausedNow)) && typeof window.clearPendingBrowserDeletions === "function") {
+              window.clearPendingBrowserDeletions([id]);
             }
           })();
           // Cross-tab BroadcastChannel
@@ -19973,7 +20781,7 @@ SiaraMaina Clan Council & Administration`;
 
     function getPhoto(record) {
       if (record && record.photo && record.photo.trim()) {
-        return '<img class="portrait" src="' + escapeHtml(record.photo) + '" alt="' + escapeHtml(fullName(record)) + '" loading="lazy" decoding="async" style="border-radius: 50%; object-fit: cover; width: 52px; height: 52px;">';
+        return '<img class="portrait" src="' + escapeHtml(record.photo) + '" alt="' + escapeHtml(fullName(record)) + '" width="52" height="52" loading="lazy" decoding="async" style="border-radius: 50%; object-fit: cover; width: 52px; height: 52px;">';
       }
       return '<div class="avatar">' + initials(record) + '</div>';
     }
@@ -20141,7 +20949,26 @@ SiaraMaina Clan Council & Administration`;
       dl.innerHTML = items.join("");
     };
 
+    var _globalNavSearchTimer = null;
     window.handleGlobalNavSearch = function(rawQuery) {
+      var query = (rawQuery || "").trim().toLowerCase();
+      var clearBtn = document.getElementById("clearNavSearchBtn");
+      if (clearBtn) clearBtn.style.display = query ? "block" : "none";
+      if (_globalNavSearchTimer) {
+        clearTimeout(_globalNavSearchTimer);
+        _globalNavSearchTimer = null;
+      }
+      if (!query) {
+        window._runGlobalNavSearchImmediate(rawQuery);
+        return;
+      }
+      _globalNavSearchTimer = setTimeout(function() {
+        _globalNavSearchTimer = null;
+        window._runGlobalNavSearchImmediate(rawQuery);
+      }, 130);
+    };
+
+    window._runGlobalNavSearchImmediate = function(rawQuery) {
       var query = (rawQuery || "").trim().toLowerCase();
       var resultsEl = document.getElementById("globalSearchResults");
       var clearBtn = document.getElementById("clearNavSearchBtn");
@@ -20219,7 +21046,7 @@ SiaraMaina Clan Council & Administration`;
                 onmouseover="this.style.background='#f0f7f2'"
                 onmouseout="this.style.background='transparent'"
               >
-                <img src="${imgUrl}" style="width:38px; height:38px; border-radius:50%; object-fit:cover; border:2px solid var(--gold); flex-shrink:0;">
+                <img src="${imgUrl}" width="38" height="38" loading="lazy" decoding="async" style="width:38px; height:38px; border-radius:50%; object-fit:cover; border:2px solid var(--gold); flex-shrink:0;">
                 <div style="min-width:0; flex:1;">
                   <div style="display:flex; gap:6px; align-items:center;">
                     <span style="background:var(--gold); color:var(--forest); font-weight:900; font-size:0.62rem; padding:1px 5px; border-radius:3px;">${getFastClanMemberNumber(r)}</span>
@@ -20868,7 +21695,7 @@ SiaraMaina Clan Council & Administration`;
           ? window.cloudFirestoreSaveMember(rec).catch(function() { return { ok: false }; })
           : Promise.resolve({ ok: false });
 
-        var backendPromise = (!isStaticHost && typeof getBackendApiUrl === "function")
+        var backendPromise = (typeof getBackendApiUrl === "function")
           ? (async function() {
               try {
                 var fbToken = (typeof window.getFirebaseFreshIdToken === "function") ? await window.getFirebaseFreshIdToken() : "";
@@ -20880,11 +21707,19 @@ SiaraMaina Clan Council & Administration`;
                 } else if (sessionToken) {
                   reqHeaders["Authorization"] = "Bearer " + sessionToken;
                 }
-                var resp = await fetch(getBackendApiUrl("/api/members/" + encodeURIComponent(rec.id)), {
-                  method: "PUT",
-                  headers: reqHeaders,
-                  body: JSON.stringify(rec)
-                });
+                var lineCtrl = (typeof AbortController !== "undefined") ? new AbortController() : null;
+                var lineTimer = lineCtrl ? setTimeout(function() { try { lineCtrl.abort(); } catch(_) {} }, 15000) : null;
+                var resp;
+                try {
+                  resp = await fetch(getBackendApiUrl("/api/members/" + encodeURIComponent(rec.id)), {
+                    method: "PUT",
+                    headers: reqHeaders,
+                    body: JSON.stringify(rec),
+                    signal: lineCtrl ? lineCtrl.signal : undefined
+                  });
+                } finally {
+                  if (lineTimer) clearTimeout(lineTimer);
+                }
                 if (resp.ok) {
                   backendSaved = true;
                   var resJson = await safeParseJson(resp);
@@ -20950,8 +21785,8 @@ SiaraMaina Clan Council & Administration`;
     var _catalogueRenderedCount = 0;
     function getCataloguePageSize() {
       var w = typeof window !== "undefined" ? (window.innerWidth || document.documentElement.clientWidth || 1280) : 1280;
-      if (w <= 640) return 20;
-      if (w <= 1024) return 32;
+      if (w <= 640) return (typeof viewStyle !== "undefined" && viewStyle === "line") ? 20 : 14;
+      if (w <= 1024) return 28;
       return 60;
     }
     var CATALOGUE_PAGE_SIZE = 60;
@@ -21063,6 +21898,7 @@ SiaraMaina Clan Council & Administration`;
         container.insertAdjacentHTML("beforeend", fragmentHtml);
       }
       _catalogueRenderedCount += nextBatch.length;
+      window._lastCatalogueWorkspaceCount = _catalogueRenderedCount;
 
       var sentinelEl = document.getElementById("catalogueLazySentinel");
       if (_catalogueRenderedCount >= _catalogueAllFiltered.length) {
@@ -21413,10 +22249,30 @@ SiaraMaina Clan Council & Administration`;
           ? Math.min(_catalogueRenderedCount, filtered.length)
           : Math.min(pageBatchSize, filtered.length));
 
+      var nextPermKey = (typeof currentUser !== "undefined" && currentUser ? (String(currentUser.role || "viewer").toLowerCase() + ":" + Boolean(currentUser.approved) + ":" + String(currentUser.uid || currentUser.email || "")) : "anon") + "|edit:" + Boolean(window.isEditMode) + "|sp:" + Boolean(showSpouseRecords);
+      var recordsFp = (typeof computeClanRecordsFingerprint === "function") ? computeClanRecordsFingerprint(filtered) : (filtered.length + "_" + (typeof _recordsVersion !== "undefined" ? _recordsVersion : 0));
+      var workspaceFingerprint = nextCatalogueKey + "|" + String(viewStyle || "card") + "|" + nextPermKey + "|" + recordsFp;
+
+      // Skip redundant full innerHTML rebuild when visible catalogue content is 100% identical (eliminates mobile flicker & image re-decode!)
+      if (catWorkspaceEl && catWorkspaceEl.children.length > 0 && window._lastCatalogueWorkspaceFingerprint === workspaceFingerprint && window._lastCatalogueWorkspaceCount === countToRender) {
+        _catalogueAllFiltered = filtered;
+        _catalogueRenderedCount = countToRender;
+        window._lastRenderedCatalogueKey = nextCatalogueKey;
+        window._lastCatalogueRenderPermKey = nextPermKey;
+        setVal("searchInput", selectedMemberId);
+        updateMetrics();
+        if (!window._isBackgroundViewRefresh) {
+          catWorkspaceEl.style.minHeight = prevWorkspaceMinHeight;
+        }
+        return;
+      }
+
       _catalogueAllFiltered = filtered;
       _catalogueRenderedCount = countToRender;
       window._lastRenderedCatalogueKey = nextCatalogueKey;
-      window._lastCatalogueRenderPermKey = (typeof currentUser !== "undefined" && currentUser ? (String(currentUser.role || "viewer").toLowerCase() + ":" + Boolean(currentUser.approved) + ":" + String(currentUser.uid || currentUser.email || "")) : "anon") + "|edit:" + Boolean(window.isEditMode);
+      window._lastCatalogueRenderPermKey = nextPermKey;
+      window._lastCatalogueWorkspaceFingerprint = workspaceFingerprint;
+      window._lastCatalogueWorkspaceCount = countToRender;
 
       if (_catalogueObserver) {
         try { _catalogueObserver.disconnect(); } catch(e) {}
@@ -34591,7 +35447,7 @@ setVal("deathAge", ageAtDeath(draft));
             })()
           : Promise.resolve(null);
 
-        var backendTask = (!isStaticHost && typeof getBackendApiUrl === "function")
+        var backendTask = (typeof getBackendApiUrl === "function")
           ? (async function() {
               try {
                 var fbIdToken = (typeof window.getFirebaseFreshIdToken === "function") ? await window.getFirebaseFreshIdToken() : "";
@@ -34832,17 +35688,25 @@ setVal("deathAge", ageAtDeath(draft));
             showToast("🗑️ Member profile deleted permanently.", "success");
           }
 
-          // 4. Authoritative deletion sync (Express backend runs serialized Google Sheets delete; direct fallback only on static hosts/offline)
+          if (typeof window.trackPendingBrowserDeletions === "function") {
+            window.trackPendingBrowserDeletions([record || id]);
+          }
+
+          // 4. Authoritative deletion sync across ALL hosts (including GitHub Pages): live backend + Cloud Firestore + direct Google Sheets fallback
           (async function() {
             var backendDeleted = false;
-            var host = window.location.hostname;
-            var isStaticHost = host && host.includes("github.io");
+            var fsDeleted = false;
+            var sheetsPausedNow = Boolean(typeof window.isSheetsAutoSyncPaused === "function" && window.isSheetsAutoSyncPaused());
+            var fsPausedNow = Boolean(window._firestoreSyncPaused || window._firestoreQuotaExhausted);
 
-            if (typeof window.cloudFirestoreDeleteMember === "function") {
-              try { await window.cloudFirestoreDeleteMember(id, records); } catch(cfdErr) {}
+            if (!fsPausedNow && typeof window.cloudFirestoreDeleteMember === "function") {
+              try {
+                await window.cloudFirestoreDeleteMember(id, records);
+                fsDeleted = true;
+              } catch(cfdErr) {}
             }
 
-            if (!isStaticHost && typeof getBackendApiUrl === "function") {
+            if (typeof getBackendApiUrl === "function") {
               try {
                 var delHeaders = (typeof getAuthApiHeaders === "function")
                   ? await getAuthApiHeaders(true)
@@ -34853,22 +35717,37 @@ setVal("deathAge", ageAtDeath(draft));
                 var fnParam = (record && record.firstName) ? "&firstName=" + encodeURIComponent(record.firstName) : "";
                 var mnParam = (record && record.middleName) ? "&middleName=" + encodeURIComponent(record.middleName) : "";
                 var lnParam = (record && record.lastName) ? "&lastName=" + encodeURIComponent(record.lastName) : "";
-                var resp = await fetch(getBackendApiUrl("/api/members?id=" + encodeURIComponent(id) + "&permanent=true" + cNumParam + emailParam + fnParam + mnParam + lnParam), {
-                  method: "DELETE",
-                  headers: delHeaders
-                });
+                var delCtrl = (typeof AbortController !== "undefined") ? new AbortController() : null;
+                var delTimer = delCtrl ? setTimeout(function() { try { delCtrl.abort(); } catch(_) {} }, 15000) : null;
+                var resp;
+                try {
+                  resp = await fetch(getBackendApiUrl("/api/members?id=" + encodeURIComponent(id) + "&permanent=true" + cNumParam + emailParam + fnParam + mnParam + lnParam), {
+                    method: "DELETE",
+                    headers: delHeaders,
+                    signal: delCtrl ? delCtrl.signal : undefined
+                  });
+                } finally {
+                  if (delTimer) clearTimeout(delTimer);
+                }
                 if (resp && resp.ok) {
                   var delJson = {};
                   try { delJson = await resp.json(); } catch(e) {}
-                  if (delJson.sheetDeleted !== false) backendDeleted = true;
+                  if (delJson.sheetDeleted !== false || sheetsPausedNow) backendDeleted = true;
                 }
               } catch(e) {}
             }
 
-            if (!backendDeleted) {
+            var directSheetOk = false;
+            if (!backendDeleted && !sheetsPausedNow) {
               if (typeof window.deleteMemberFromGoogleWebApp === "function") {
-                try { await window.deleteMemberFromGoogleWebApp(id, record ? record.email : "", displayName, record); } catch(e) {}
+                try {
+                  var gsRes = await window.deleteMemberFromGoogleWebApp(id, record ? record.email : "", displayName, record);
+                  if (gsRes && gsRes.success && gsRes.fallback !== "direct_no_cors") directSheetOk = true;
+                } catch(e) {}
               }
+            }
+            if ((backendDeleted || (fsDeleted && directSheetOk && !fsPausedNow && !sheetsPausedNow)) && typeof window.clearPendingBrowserDeletions === "function") {
+              window.clearPendingBrowserDeletions([id]);
             }
           })();
         }
@@ -34884,7 +35763,7 @@ setVal("deathAge", ageAtDeath(draft));
       records = [];
       saveRecords();
 
-      if (typeof window.cloudFirestoreBatchDeleteMembers === "function") {
+      if (!window._firestoreSyncPaused && typeof window.cloudFirestoreBatchDeleteMembers === "function") {
         try {
           await window.cloudFirestoreBatchDeleteMembers(idsToDelete, []);
         } catch(cfErr) {
@@ -34892,9 +35771,7 @@ setVal("deathAge", ageAtDeath(draft));
         }
       }
 
-      var host = window.location.hostname;
-      var isStaticHost = host && host.includes("github.io");
-      if (!isStaticHost && typeof getBackendApiUrl === "function") {
+      if (typeof getBackendApiUrl === "function") {
         try {
           var delHeaders = (typeof getAuthApiHeaders === "function")
             ? await getAuthApiHeaders(true)
@@ -34908,7 +35785,7 @@ setVal("deathAge", ageAtDeath(draft));
             });
           }
         } catch (err) {
-          console.warn("Firestore bulk delete error:", err);
+          console.warn("Backend bulk delete error:", err);
         }
       }
 
@@ -44728,13 +45605,12 @@ document.getElementById("printModal").classList.add("open");
                 this.isConnected = false;
                 if (window._sseStream && (window._sseStream.readyState === 0 || window._sseStream.readyState === 1)) return;
                 if (this._isReconnecting) return;
-                if (this.reconnectAttempts >= 3) {
-                  return;
-                }
                 this._isReconnecting = true;
                 if (this.reconnectTimeout) clearTimeout(this.reconnectTimeout);
 
-                const delay = Math.min(2000 * Math.pow(2, this.reconnectAttempts), 15000);
+                // Capped exponential backoff (2s -> 30s) so all remote browsers including GitHub Pages always recover
+                const exponent = Math.min(this.reconnectAttempts, 4);
+                const delay = Math.min(2000 * Math.pow(2, exponent), 30000);
                 this.reconnectAttempts++;
 
                 this.reconnectTimeout = setTimeout(() => {
@@ -45207,6 +46083,16 @@ document.getElementById("printModal").classList.add("open");
             window.applyRemoteSyncMode(payload);
           }
         } else if (event === "doc_change" && payload) {
+          // 0. Server-coordinated Resume Reconciliation Broadcast (ensures ALL remote browsers including GitHub Pages flush & pull reconciled state)
+          if (payload.action === "RECONCILE_RESUMED" || payload.forceSync === true) {
+            if (typeof window.triggerResumeSynchronization === "function") {
+              window.triggerResumeSynchronization("server_reconcile_resumed_" + (payload.resumedTarget || "db")).catch(function() {});
+            } else if (typeof loadInbuiltBackendData === "function") {
+              window._lastMembersApiEtag = null;
+              loadInbuiltBackendData({ force: true });
+            }
+            return;
+          }
           // A. Authoritative Member Deletion Event (Instant propagation to all remote browser tabs)
           if (payload.action === "DELETE" || payload.action === "BATCH_DELETED" || payload.action === "PERMANENT_DELETION") {
             var rawDeletedIds = [];
@@ -45361,6 +46247,13 @@ document.getElementById("printModal").classList.add("open");
               if (typeof refreshActiveClanViews === "function") refreshActiveClanViews(false, false);
               if (typeof updateMetrics === "function") updateMetrics();
             }
+          } else if (payload.action === "DB_RESUMED_RECONCILE") {
+            if (typeof window.triggerResumeSynchronization === "function") {
+              window.triggerResumeSynchronization("sync_pulse_db_resumed").catch(function() {});
+            } else if (typeof loadInbuiltBackendData === "function") {
+              window._lastMembersApiEtag = null;
+              loadInbuiltBackendData({ force: true });
+            }
           } else if (payload.action === "SHEET_AUTOSYNC_MUTATION" || payload.action === "SHEET_WEBHOOK_MUTATION") {
             if (typeof loadInbuiltBackendData === "function") {
               loadInbuiltBackendData({ force: true });
@@ -45388,13 +46281,11 @@ document.getElementById("printModal").classList.add("open");
       }
 
       async function checkBackendPulse(fromFocusEvent) {
-        var host = window.location.hostname;
-        if (host && host.includes("github.io")) return;
         if (_isPulseExecuting || document.visibilityState === "hidden") return;
         if (window._profileSaveInFlight && window._profileSaveInFlight > 0) return;
         var now = Date.now();
-        // Throttle focus/visibility triggers to at most once every 30 seconds
-        if (fromFocusEvent && (now - _lastPulseRunAt) < 30000) return;
+        // Throttle focus/visibility triggers to at most once every 20 seconds
+        if (fromFocusEvent && (now - _lastPulseRunAt) < 20000) return;
         _isPulseExecuting = true;
         _lastPulseRunAt = now;
 
@@ -45413,7 +46304,18 @@ document.getElementById("printModal").classList.add("open");
             } catch (tokErr) {}
           }
 
-          var res = await fetch(getBackendApiUrl("/api/db/pulse"), { headers: pulseHeaders, cache: "no-store" });
+          var pulseCtrl = (typeof AbortController !== "undefined") ? new AbortController() : null;
+          var pulseTimer = pulseCtrl ? setTimeout(function() { try { pulseCtrl.abort(); } catch(_) {} }, 8000) : null;
+          var res;
+          try {
+            res = await fetch(getBackendApiUrl("/api/db/pulse"), {
+              headers: pulseHeaders,
+              cache: "no-store",
+              signal: pulseCtrl ? pulseCtrl.signal : undefined
+            });
+          } finally {
+            if (pulseTimer) clearTimeout(pulseTimer);
+          }
           if (!res.ok) return;
           var pulse = await res.json();
           if (pulse && pulse.success) {
@@ -45445,6 +46347,10 @@ document.getElementById("printModal").classList.add("open");
             window.flushBrowserUnsyncedMembersToDatabases().catch(function() {});
           }
         } catch(pulseErr) {
+          // Even if backend pulse is unreachable, flush browser queue directly to active Firestore/Sheets
+          if (typeof window.flushBrowserUnsyncedMembersToDatabases === "function") {
+            window.flushBrowserUnsyncedMembersToDatabases().catch(function() {});
+          }
         } finally {
           _isPulseExecuting = false;
         }
@@ -45458,8 +46364,9 @@ document.getElementById("printModal").classList.add("open");
         }
         // True zero-CPU idle mode when tab/PWA window is hidden or minimized
         if (document.visibilityState === "hidden") return;
-        // Realtime SSE + Firestore onSnapshot deliver live events; keep safety-net pulse very light (120s healthy / 45s fallback)
-        var nextMs = isRealtimeStreamHealthy() ? 120000 : 45000;
+        // Realtime SSE + Firestore onSnapshot deliver live events; tighten safety-net pulse when Firestore is paused or stream is disconnected
+        var streamHealthy = isRealtimeStreamHealthy();
+        var nextMs = streamHealthy ? 90000 : (window._firestoreSyncPaused ? 20000 : 35000);
         _adaptivePulseTimer = setTimeout(function() {
           _adaptivePulseTimer = null;
           if (document.visibilityState === "hidden") return;
@@ -45486,13 +46393,25 @@ document.getElementById("printModal").classList.add("open");
           return;
         }
         if ((!window._sseStream || window._sseStream.readyState === 2) && window.supabaseRealtimeManager && typeof window.supabaseRealtimeManager.connect === "function") {
-          try { window.supabaseRealtimeManager.connect(); } catch(e) {}
+          try {
+            window.supabaseRealtimeManager.reconnectAttempts = 0;
+            window.supabaseRealtimeManager.connect();
+          } catch(e) {}
+        }
+        if (typeof window.flushBrowserUnsyncedMembersToDatabases === "function") {
+          window.flushBrowserUnsyncedMembersToDatabases().catch(function() {});
         }
         checkBackendPulse(true).finally(scheduleNextBackendPulse);
       });
       window.addEventListener("online", function() {
         if ((!window._sseStream || window._sseStream.readyState === 2) && window.supabaseRealtimeManager && typeof window.supabaseRealtimeManager.connect === "function") {
-          try { window.supabaseRealtimeManager.connect(); } catch(e) {}
+          try {
+            window.supabaseRealtimeManager.reconnectAttempts = 0;
+            window.supabaseRealtimeManager.connect();
+          } catch(e) {}
+        }
+        if (typeof window.flushBrowserUnsyncedMembersToDatabases === "function") {
+          window.flushBrowserUnsyncedMembersToDatabases().catch(function() {});
         }
         checkBackendPulse(true).finally(scheduleNextBackendPulse);
       });
@@ -47047,10 +47966,17 @@ document.getElementById("printModal").classList.add("open");
     var isStaticHost = host && host.includes("github.io");
 
     var backendDenied = false;
-    if (!isStaticHost) {
+    if (typeof getBackendApiUrl === "function") {
       try {
         var headers = (typeof getAuthApiHeaders === "function") ? await getAuthApiHeaders(false) : {};
-        var res = await fetch(getBackendApiUrl("/api/recycle-bin"), { headers: headers, cache: "no-store" });
+        var rbCtrl = (typeof AbortController !== "undefined") ? new AbortController() : null;
+        var rbTimer = rbCtrl ? setTimeout(function() { try { rbCtrl.abort(); } catch(_) {} }, 10000) : null;
+        var res;
+        try {
+          res = await fetch(getBackendApiUrl("/api/recycle-bin"), { headers: headers, cache: "no-store", signal: rbCtrl ? rbCtrl.signal : undefined });
+        } finally {
+          if (rbTimer) clearTimeout(rbTimer);
+        }
         if (res.status === 401 && typeof getAuthApiHeaders === "function") {
           var refreshedHeaders = await getAuthApiHeaders(false, true);
           res = await fetch(getBackendApiUrl("/api/recycle-bin"), { headers: refreshedHeaders, cache: "no-store" });
@@ -47308,7 +48234,7 @@ document.getElementById("printModal").classList.add("open");
         }
       }
 
-      if (!isStaticHost) {
+      if (typeof getBackendApiUrl === "function") {
         try {
           var headers = (typeof getAuthApiHeaders === "function") ? await getAuthApiHeaders(true) : { "Content-Type": "application/json" };
           var res = await fetch(getBackendApiUrl("/api/recycle-bin/" + encodeURIComponent(id) + "/restore"), {
@@ -47373,7 +48299,7 @@ document.getElementById("printModal").classList.add("open");
         }
       }
 
-      if (!isStaticHost) {
+      if (typeof getBackendApiUrl === "function") {
         try {
           var headers = (typeof getAuthApiHeaders === "function") ? await getAuthApiHeaders(false) : {};
           var res = await fetch(getBackendApiUrl("/api/recycle-bin/" + encodeURIComponent(id) + "/permanent"), {
@@ -47613,18 +48539,24 @@ document.getElementById("printModal").classList.add("open");
       window.publishSyncModeEverywhere(localSyncPayload).catch(function() {});
     }
 
-    var host = window.location.hostname;
-    var isStaticHost = Boolean(host && host.includes("github.io"));
     var reconcileNote = "";
-    if (!isStaticHost && typeof getBackendApiUrl === "function") {
+    if (typeof getBackendApiUrl === "function") {
       try {
         var hdrs = (typeof getAuthApiHeaders === "function") ? await getAuthApiHeaders(true) : { "Content-Type": "application/json" };
-        var resp = await fetch(getBackendApiUrl("/api/sync/mode"), {
-          method: "POST",
-          headers: hdrs,
-          body: JSON.stringify({ sheetsEnabled: !newPausedState })
-        });
-        if (resp.ok) {
+        var shCtrl = (typeof AbortController !== "undefined") ? new AbortController() : null;
+        var shTimer = shCtrl ? setTimeout(function() { try { shCtrl.abort(); } catch(_) {} }, 15000) : null;
+        var resp;
+        try {
+          resp = await fetch(getBackendApiUrl("/api/sync/mode"), {
+            method: "POST",
+            headers: hdrs,
+            body: JSON.stringify({ sheetsEnabled: !newPausedState }),
+            signal: shCtrl ? shCtrl.signal : undefined
+          });
+        } finally {
+          if (shTimer) clearTimeout(shTimer);
+        }
+        if (resp && resp.ok) {
           var data = await resp.json().catch(function() { return null; });
           if (data && data.syncMode && data.syncMode.updatedAt) {
             var srvTs = Date.parse(data.syncMode.updatedAt);
@@ -47647,11 +48579,11 @@ document.getElementById("printModal").classList.add("open");
     }
 
     if (newPausedState) {
-      if (typeof showToast === "function") showToast("⏸️ Google Sheets sync paused across all browsers. Firestore & local cache remain active.", "info");
+      if (typeof showToast === "function") showToast("⏸️ Google Sheets sync paused across all browsers. Cloud Firestore & cross-browser sync remain active.", "info");
     } else {
       if (typeof showToast === "function") showToast("▶️ Google Sheets sync resumed across all browsers" + reconcileNote + ".", "success");
-      if (isStaticHost && typeof window.startAutomaticGoogleSheetsSync === "function") {
-        window.startAutomaticGoogleSheetsSync();
+      if (typeof window.triggerResumeSynchronization === "function") {
+        window.triggerResumeSynchronization("admin_resume_sheets", { bypassThrottle: true }).catch(function() {});
       } else if (typeof loadInbuiltBackendData === "function") {
         loadInbuiltBackendData({ force: true }).catch(function() {});
       }
@@ -47708,12 +48640,19 @@ document.getElementById("printModal").classList.add("open");
     var isStaticHost = Boolean(host && host.includes("github.io"));
     window.updateSheetsAutoSyncUI();
 
-    // On Express-hosted origins, SSE + throttled 200-byte /api/db/pulse already coordinate updates without redundant focus fetches
-    if (!isStaticHost) {
+    // Run resilient direct Google Sheets fallback on GitHub Pages AND on any host when Firestore is paused
+    // (automatically skipping redundant direct Sheet polls whenever backend SSE/WS stream is healthy & fresh)
+    if (!isStaticHost && !window._firestoreSyncPaused) {
       return;
     }
 
     var lastFocusSheetSyncMs = 0;
+
+    function isStreamConnectedNow() {
+      var sseOk = Boolean(window._sseStream && window._sseStream.readyState === 1);
+      var wsOk = Boolean(window.supabaseRealtimeManager && window.supabaseRealtimeManager.isConnected);
+      return sseOk || wsOk;
+    }
 
     async function doSilentSync(forceFresh) {
       if (document.visibilityState === "hidden") return;
@@ -47724,6 +48663,10 @@ document.getElementById("printModal").classList.add("open");
         return;
       }
       if (!forceFresh && Date.now() - (window._lastLocalUserMutationTime || 0) < 15000) {
+        return;
+      }
+      // If SSE/WS stream to live backend is connected and recently loaded data, avoid duplicate direct Sheet reads
+      if (!forceFresh && isStreamConnectedNow() && window._lastInbuiltLoadCompletedAt && (Date.now() - Number(window._lastInbuiltLoadCompletedAt)) < 40000) {
         return;
       }
       var url = (typeof getGoogleWebAppUrl === "function" ? getGoogleWebAppUrl() : "") || localStorage.getItem("siara_google_sheet_url") || localStorage.getItem("siara_google_webapp_url") || (window.SIARA_DEFAULT_GOOGLE_SHEET_URL || "https://script.google.com/macros/s/AKfycbyLlYZ3pw4-5ENtn_wf6tInqNRAPmHCdDmzJx40g2hUPNVyK3XOcleP9_MaGqktg6V2/exec");
@@ -47742,14 +48685,19 @@ document.getElementById("printModal").classList.add("open");
       doSilentSync(false);
     }
 
-    // Static-host: trigger immediate silent Sheet import on first load so remote browsers are up to date before pressing any button
-    if (!window._staticInitialSheetBootTriggered) {
+    // Static-host: trigger immediate silent Sheet import only if backend hasn't already loaded records
+    if (isStaticHost && !window._staticInitialSheetBootTriggered) {
       window._staticInitialSheetBootTriggered = true;
-      setTimeout(function() { doSilentSync(true); }, 500);
+      setTimeout(function() {
+        if (!window._lastInbuiltLoadCompletedAt || (Date.now() - Number(window._lastInbuiltLoadCompletedAt)) > 15000) {
+          doSilentSync(true);
+        }
+      }, 2500);
     }
 
-    // Static-host fallback background sync every 45s when tab is visible
-    window._sheetsAutoSyncTimer = setInterval(function() { doSilentSync(false); }, 45000);
+    // Background Sheets safety-net sync (25s when Firestore is paused & stream offline, 45s otherwise)
+    var sheetPollMs = (window._firestoreSyncPaused && !isStreamConnectedNow()) ? 25000 : 45000;
+    window._sheetsAutoSyncTimer = setInterval(function() { doSilentSync(false); }, sheetPollMs);
 
     if (!window._sheetsFocusListenersBound) {
       window._sheetsFocusListenersBound = true;
@@ -47760,6 +48708,9 @@ document.getElementById("printModal").classList.add("open");
         }
       });
       window.addEventListener("online", function() {
+        if (typeof window.flushBrowserUnsyncedMembersToDatabases === "function") {
+          window.flushBrowserUnsyncedMembersToDatabases().catch(function() {});
+        }
         if (window._pendingDebouncedMembersToPush && window._pendingDebouncedMembersToPush.size > 0 && !window.isSheetsAutoSyncPaused()) {
           window.scheduleDebouncedGoogleSheetsSync(null, 2000);
         } else {
@@ -47856,6 +48807,24 @@ document.getElementById("printModal").classList.add("open");
     } catch(cErr) {
       console.warn("[Sheets Pre-Config] Notice:", cErr);
     }
+
+    // Immediately pull global DB pause/resume mode from live backend on ALL hosts (including GitHub Pages & signed-out Viewers)
+    try {
+      if (typeof getBackendApiUrl === "function") {
+        var bootModeCtrl = (typeof AbortController !== "undefined") ? new AbortController() : null;
+        var bootModeTimer = bootModeCtrl ? setTimeout(function() { try { bootModeCtrl.abort(); } catch(_) {} }, 6000) : null;
+        fetch(getBackendApiUrl("/api/sync/mode"), { cache: "no-store", signal: bootModeCtrl ? bootModeCtrl.signal : undefined })
+          .then(function(r) { return r && r.ok ? r.json() : null; })
+          .then(function(d) {
+            var modeObj = (d && d.syncMode) ? d.syncMode : d;
+            if (modeObj && typeof modeObj.firestoreEnabled === "boolean" && typeof window.applyRemoteSyncMode === "function") {
+              window.applyRemoteSyncMode(modeObj, { silent: true });
+            }
+          })
+          .catch(function() {})
+          .finally(function() { if (bootModeTimer) clearTimeout(bootModeTimer); });
+      }
+    } catch(_mErr) {}
 
     try {
       if (typeof window.startAutomaticGoogleSheetsSync === "function") {
@@ -47998,10 +48967,11 @@ document.getElementById("printModal").classList.add("open");
       window.syncUsersDirectoryFromCloud(false).catch(function() {});
     }
 
-    // On static-only hosts without an Express backend, perform one silent Sheet check on boot if Sheets is enabled
+    // On GitHub Pages, if live backend did not just deliver an authoritative Sheet sync, perform one silent direct Sheet check on boot when Sheets is enabled
     var bootHost = window.location.hostname;
     var isBootStaticHost = Boolean(bootHost && bootHost.includes("github.io"));
-    if (isBootStaticHost && !window.isSheetsAutoSyncPaused() && typeof syncFromGoogleSheetUrl === "function") {
+    var alreadySyncedSheetOnBoot = Boolean(window._lastLiveSheetSyncAt && (Date.now() - Number(window._lastLiveSheetSyncAt)) < 15000);
+    if (isBootStaticHost && !alreadySyncedSheetOnBoot && !window.isSheetsAutoSyncPaused() && typeof syncFromGoogleSheetUrl === "function") {
       try {
         await syncFromGoogleSheetUrl({ silent: true });
       } catch(bootSyncErr) {

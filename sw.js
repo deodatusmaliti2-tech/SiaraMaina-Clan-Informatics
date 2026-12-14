@@ -1,4 +1,4 @@
-const CACHE_VERSION = "siaramaina-pwa-v21";
+const CACHE_VERSION = "siaramaina-pwa-v22";
 const STATIC_CACHE = `${CACHE_VERSION}-static`;
 const DATA_CACHE = `${CACHE_VERSION}-data`;
 
@@ -12,6 +12,33 @@ const PRECACHE_URLS = [
   "./clanUxSuite.js",
   "./clanHeritageSuite.js"
 ];
+
+function fetchWithTimeout(req, init, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        reject(new Error("Network timeout"));
+      }
+    }, timeoutMs);
+    fetch(req, init)
+      .then((res) => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          resolve(res);
+        }
+      })
+      .catch((err) => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          reject(err);
+        }
+      });
+  });
+}
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
@@ -100,53 +127,71 @@ self.addEventListener("fetch", (event) => {
   // Skip any other /api/* requests so fresh server state is always returned
   if (url.pathname.startsWith("/api/")) return;
 
-  // Navigation requests: always bypass Safari HTTP disk cache to fetch fresh HTML when online;
-  // pass redirects straight through untouched; cache genuine 200 OK SiaraMaina app HTML for offline fallback
+  // Navigation requests: fast network-with-timeout (2.8s) falling back to cached shell on slow mobile links,
+  // while continuing to refresh cache in the background so repeat mobile loads never stall.
   if (req.mode === "navigate") {
-    event.respondWith(
-      fetch(req, { cache: "no-store" })
-        .catch(() => fetch(req))
-        .then((networkRes) => {
-          if (
-            networkRes &&
-            networkRes.ok &&
-            networkRes.status === 200 &&
-            !networkRes.redirected &&
-            networkRes.type === "basic"
-          ) {
-            const copy = networkRes.clone();
-            copy.text().then((txt) => {
-              if (txt && txt.includes("SiaraMaina Clan Informatics")) {
-                caches.open(STATIC_CACHE).then((cache) => cache.put("./", networkRes.clone())).catch(() => {});
-              }
-            }).catch(() => {});
-          }
-          return networkRes;
-        })
-        .catch(async () => {
-          const cached = (await caches.match("./")) || (await caches.match("/"));
-          if (cached) return cached;
-          return new Response(
-            "<!DOCTYPE html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>SiaraMaina Offline</title></head><body style='font-family:system-ui,sans-serif;background:#064e3b;color:#fff;display:grid;place-items:center;min-height:100vh;margin:0;padding:24px;text-align:center;'><div><h1>SiaraMaina Clan Informatics</h1><p>You are currently offline. Reconnect to refresh the clan archive.</p></div></body></html>",
-            { headers: { "Content-Type": "text/html; charset=utf-8" } }
-          );
-        })
-    );
+    event.respondWith((async () => {
+      const cache = await caches.open(STATIC_CACHE);
+      const networkPromise = fetch(req, { cache: "no-cache" }).then((networkRes) => {
+        if (
+          networkRes &&
+          networkRes.ok &&
+          networkRes.status === 200 &&
+          !networkRes.redirected &&
+          networkRes.type === "basic"
+        ) {
+          const checkCopy = networkRes.clone();
+          const storeCopy = networkRes.clone();
+          checkCopy.text().then((txt) => {
+            if (txt && txt.includes("SiaraMaina Clan Informatics")) {
+              cache.put("./", storeCopy).catch(() => {});
+            }
+          }).catch(() => {});
+        }
+        return networkRes;
+      });
+
+      const cached = (await cache.match("./")) || (await caches.match("./")) || (await caches.match("/"));
+      if (cached) {
+        // Race network against a 2.6s timeout so slow mobile connections render instantly from cache while updating in background
+        try {
+          return await Promise.race([
+            networkPromise,
+            new Promise((resolve) => setTimeout(() => resolve(cached), 2600))
+          ]);
+        } catch (_err) {
+          return cached;
+        }
+      }
+
+      try {
+        return await networkPromise;
+      } catch (_err) {
+        return new Response(
+          "<!DOCTYPE html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>SiaraMaina Offline</title></head><body style='font-family:system-ui,sans-serif;background:#064e3b;color:#fff;display:grid;place-items:center;min-height:100vh;margin:0;padding:24px;text-align:center;'><div><h1>SiaraMaina Clan Informatics</h1><p>You are currently offline. Reconnect to refresh the clan archive.</p></div></body></html>",
+          { headers: { "Content-Type": "text/html; charset=utf-8" } }
+        );
+      }
+    })());
     return;
   }
 
-  // Scripts & manifest: always network-first so iOS Safari / PWAs receive bug fixes immediately
+  // Scripts & manifest: stale-while-revalidate for instant mobile startup + background freshness
   if (url.pathname.endsWith(".js") || url.pathname.endsWith("/manifest.json")) {
     event.respondWith(
-      fetch(req, { cache: "no-cache" })
-        .then((networkRes) => {
-          if (networkRes && networkRes.ok && networkRes.status === 200 && !networkRes.redirected && networkRes.type === "basic") {
-            const copy = networkRes.clone();
-            caches.open(STATIC_CACHE).then((cache) => cache.put(req, copy)).catch(() => {});
-          }
-          return networkRes;
+      caches.open(STATIC_CACHE).then((cache) =>
+        cache.match(req).then((cached) => {
+          const networkFetch = fetchWithTimeout(req, { cache: "no-cache" }, 6000)
+            .then((networkRes) => {
+              if (networkRes && networkRes.ok && networkRes.status === 200 && !networkRes.redirected && networkRes.type === "basic") {
+                cache.put(req, networkRes.clone()).catch(() => {});
+              }
+              return networkRes;
+            })
+            .catch(() => cached);
+          return cached || networkFetch;
         })
-        .catch(() => caches.match(req))
+      )
     );
     return;
   }

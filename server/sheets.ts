@@ -916,16 +916,69 @@ export async function reconcileSheetsOnResume(): Promise<{
   let pushedDeletes = 0;
 
   try {
+    // Pull latest merged active members (includes Cloud Firestore edits made while Sheets was paused, e.g. from GitHub Pages)
     const activeMembers = await dbEngine.getMembers(false);
     const pendingUpsertSet = new Set(modeState.pendingSheetMemberIds);
     const disabledAtMs = modeState.lastSheetsDisabledAt ? Date.parse(modeState.lastSheetsDisabledAt) : 0;
 
-    // Collect records explicitly dirtied while paused OR modified after Sheets was paused
+    // Fetch current Sheet IDs (non-destructive) so even after a cold server restart, any member added in Firestore/browsers
+    // while Sheets was paused is detected as missing from Sheets and pushed UP before Sheet->App pull runs!
+    const liveSheetNormIds = new Set<string>();
+    let liveSheetCheckSucceeded = false;
+    try {
+      const rawUrl = getConfiguredSheetsWebAppUrl();
+      const url = normalizeTargetUrl(rawUrl);
+      if (url && (url.includes("script.google.com/macros/s/") || url.includes("/api/sheets/mock-echo"))) {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 20000);
+        try {
+          const fetchUrl = url.includes("script.google.com/macros/s/")
+            ? `${url}${url.includes("?") ? "&" : "?"}action=read&_t=${Date.now()}`
+            : url;
+          const resp = await fetch(fetchUrl, {
+            headers: { Accept: "application/json", "Cache-Control": "no-cache" },
+            redirect: "follow",
+            signal: ctrl.signal,
+          });
+          if (resp.ok) {
+            const json: any = await resp.json().catch(() => null);
+            const rows: any[] = Array.isArray(json)
+              ? json
+              : (json && Array.isArray(json.members) ? json.members : (json && Array.isArray(json.data) ? json.data : []));
+            if (Array.isArray(rows) && rows.length > 0) {
+              liveSheetCheckSucceeded = true;
+              rows.forEach((r) => {
+                const rawId = extractRawField(r, ["Member ID", "id", "recordId", "memberId", "Record ID"]);
+                const cNum = extractRawField(r, ["Clan Member Number", "clanMemberNumber", "clanMemberNo"]);
+                if (rawId) {
+                  liveSheetNormIds.add(rawId.toLowerCase().trim());
+                  liveSheetNormIds.add(normalizeCanonicalIdKey(rawId));
+                }
+                if (cNum) liveSheetNormIds.add("clan:" + cNum.toLowerCase().trim());
+              });
+            }
+          }
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+    } catch (_sheetCheckErr) {}
+
+    // Collect records explicitly dirtied while paused, modified after Sheets was paused, OR missing from live Sheet
     const toPush = activeMembers.filter((m) => {
       const mId = String(m.id || m.recordId || "").trim();
       if (mId && pendingUpsertSet.has(mId)) return true;
+      const mNorm = normalizeCanonicalIdKey(mId);
+      const mClan = String(m.clanMemberNumber || "").toLowerCase().trim();
+      if (liveSheetCheckSucceeded && mId) {
+        const presentInSheet =
+          liveSheetNormIds.has(mId.toLowerCase()) ||
+          (mNorm && liveSheetNormIds.has(mNorm)) ||
+          (mClan && liveSheetNormIds.has("clan:" + mClan));
+        if (!presentInSheet) return true;
+      }
       if (disabledAtMs > 0) {
-        const modBy = String(m.lastModifiedBy || "").toLowerCase();
+        const modBy = String((m as any).updatedBy || m.lastModifiedBy || "").toLowerCase();
         const isHumanEdit = modBy !== "server_autosync" && modBy !== "google_sheets_sync" && modBy !== "google_sheets_autosync";
         const updMs = m.updatedAt ? Date.parse(m.updatedAt) : 0;
         const crtMs = m.createdAt ? Date.parse(m.createdAt) : 0;
@@ -935,11 +988,16 @@ export async function reconcileSheetsOnResume(): Promise<{
     });
 
     if (toPush.length > 0) {
-      const pushRes = await syncMemberToGoogleSheetsImmediate(toPush, { force: true });
-      if (pushRes.ok) {
-        pushedUpserts = toPush.length;
-        recordSheetSeenMembers(toPush);
-        addMembersToAuthoritativeSheetSnapshot(toPush);
+      // Push in manageable batches so Apps Script never hits execution limits
+      const CHUNK = 35;
+      for (let i = 0; i < toPush.length; i += CHUNK) {
+        const slice = toPush.slice(i, i + CHUNK);
+        const pushRes = await syncMemberToGoogleSheetsImmediate(slice, { force: true });
+        if (pushRes.ok) {
+          pushedUpserts += slice.length;
+          recordSheetSeenMembers(slice);
+          addMembersToAuthoritativeSheetSnapshot(slice);
+        }
       }
     }
 

@@ -1,6 +1,6 @@
 {
   "project": "SiaraMaina Clan Informatics - User Management & Roles",
-  "exportedAt": "2026-12-14T08:45:42.438Z",
+  "exportedAt": "2026-12-14T10:53:23.538Z",
   "count": 4,
   "lastPublishedBy": "Deodatus Maliti",
   "users": [
@@ -16,6 +16,8 @@
       "createdAt": "2026-11-26T18:03:41.857Z",
       "lastLoginAt": "2026-12-13T15:02:01.251Z",
       "updatedAt": "2026-12-04T11:30:00.326Z",
+      "roleAssignedBy": "deodatusmaliti2@gmail.com",
+      "provisionedBy": "deodatusmaliti2@gmail.com",
       "id": "6G8sxMl8cVh3ex2y1lyedqWrwVh2"
     },
     {
@@ -54,19 +56,19 @@
       "id": "8VcrC7dyZZSk3ifR7ZxGKKg4mtJ2"
     },
     {
-      "pendingRoleAssignment": false,
-      "createdAt": "2026-11-30T13:55:13.245Z",
       "displayName": "jackson patrick",
-      "approved": true,
       "registeredRemotely": true,
-      "lastLoginAt": "2026-11-30T13:55:07.424Z",
       "uid": "YH004ws22vRDhUxcn6Zun2uKR9i2",
-      "branch": "general",
-      "updatedBy": "deodatusmaliti2@gmail.com",
-      "updatedAt": "2026-11-30T14:30:39.975Z",
       "email": "jpatrick.ict@gmail.com",
       "role": "editor",
+      "createdAt": "2026-11-30T13:55:13.245Z",
+      "lastLoginAt": "2026-11-30T13:55:07.424Z",
+      "updatedAt": "2026-11-30T14:30:39.975Z",
       "active": true,
+      "approved": true,
+      "pendingRoleAssignment": false,
+      "branch": "general",
+      "updatedBy": "deodatusmaliti2@gmail.com",
       "id": "YH004ws22vRDhUxcn6Zun2uKR9i2"
     }
   ]

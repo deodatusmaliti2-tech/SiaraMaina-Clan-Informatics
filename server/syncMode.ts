@@ -146,26 +146,32 @@ export function setSyncMode(
   };
 }
 
-export function applyRemoteSyncModeState(remote: {
+export function applyRemoteSyncModeStateDetailed(remote: {
   firestoreEnabled?: boolean;
   sheetsEnabled?: boolean;
   updatedAt?: string;
   updatedBy?: string;
-}): boolean {
-  if (!remote || typeof remote !== "object") return false;
+}): { changed: boolean; firestoreResumed: boolean; sheetsResumed: boolean } {
+  if (!remote || typeof remote !== "object") {
+    return { changed: false, firestoreResumed: false, sheetsResumed: false };
+  }
   const remoteTs = remote.updatedAt ? Date.parse(remote.updatedAt) : 0;
   const localTs = state.updatedAt ? Date.parse(state.updatedAt) : 0;
   if (!remoteTs || Number.isNaN(remoteTs) || remoteTs <= localTs) {
-    return false;
+    return { changed: false, firestoreResumed: false, sheetsResumed: false };
   }
-  const nextFs = typeof remote.firestoreEnabled === "boolean" ? remote.firestoreEnabled : state.firestoreEnabled;
-  const nextSh = typeof remote.sheetsEnabled === "boolean" ? remote.sheetsEnabled : state.sheetsEnabled;
-  const changed = nextFs !== state.firestoreEnabled || nextSh !== state.sheetsEnabled;
+  const prevFs = state.firestoreEnabled;
+  const prevSh = state.sheetsEnabled;
+  const nextFs = typeof remote.firestoreEnabled === "boolean" ? remote.firestoreEnabled : prevFs;
+  const nextSh = typeof remote.sheetsEnabled === "boolean" ? remote.sheetsEnabled : prevSh;
+  const changed = nextFs !== prevFs || nextSh !== prevSh;
+  const firestoreResumed = !prevFs && nextFs;
+  const sheetsResumed = !prevSh && nextSh;
 
-  if (state.firestoreEnabled && !nextFs) {
+  if (prevFs && !nextFs) {
     state.lastFirestoreDisabledAt = remote.updatedAt || new Date().toISOString();
   }
-  if (state.sheetsEnabled && !nextSh) {
+  if (prevSh && !nextSh) {
     state.lastSheetsDisabledAt = remote.updatedAt || new Date().toISOString();
     clearAuthoritativeSheetSnapshot();
   }
@@ -175,7 +181,16 @@ export function applyRemoteSyncModeState(remote: {
   state.updatedAt = remote.updatedAt || new Date().toISOString();
   if (remote.updatedBy) state.updatedBy = String(remote.updatedBy);
   persistState();
-  return changed;
+  return { changed, firestoreResumed, sheetsResumed };
+}
+
+export function applyRemoteSyncModeState(remote: {
+  firestoreEnabled?: boolean;
+  sheetsEnabled?: boolean;
+  updatedAt?: string;
+  updatedBy?: string;
+}): boolean {
+  return applyRemoteSyncModeStateDetailed(remote).changed;
 }
 
 export interface AuthoritativeSheetSnapshot {

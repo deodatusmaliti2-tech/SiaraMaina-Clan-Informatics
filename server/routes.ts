@@ -210,15 +210,73 @@ function computeMembersDataHash(activeMembers: any[], includePrivateFields: bool
   return crypto.createHash("sha1").update(sortedCanonical).digest("hex").slice(0, 16);
 }
 
+async function runResumeReconciliation(opts: {
+  firestoreResumed?: boolean;
+  sheetsResumed?: boolean;
+}): Promise<{ firestore?: any; sheets?: any }> {
+  const reconciliation: { firestore?: any; sheets?: any } = {};
+  const fsResumed = Boolean(opts.firestoreResumed);
+  const shResumed = Boolean(opts.sheetsResumed);
+  if (!fsResumed && !shResumed) return reconciliation;
+
+  // 1. If Sheets resumed: pull latest Firestore state, push all pending/Firestore/local edits & deletes UP to Sheets,
+  //    then pull any edits made directly in Sheets, and mirror those back to Firestore if Firestore is enabled.
+  if (shResumed) {
+    reconciliation.sheets = await reconcileSheetsOnResume();
+    if (isFirestoreEnabled() && !fsResumed) {
+      reconciliation.firestore = await dbEngine.reconcileActiveMembersToFirestore({ fullDiff: true });
+    }
+  }
+
+  // 2. If Firestore resumed: pull any fresh Sheets edits first (if Sheets is active),
+  //    then run full-diff bidirectional reconciliation with Firestore (which also forwards newer Firestore docs to Sheets).
+  if (fsResumed) {
+    if (isSheetsEnabled() && !shResumed) {
+      await serverSyncSheetToApp({ force: true, skipAutoPurge: true }).catch(() => {});
+    }
+    reconciliation.firestore = await dbEngine.reconcileActiveMembersToFirestore({ fullDiff: true });
+  }
+
+  // 3. Always notify ALL connected remote browsers (including GitHub Pages) to flush local queues & pull unified state
+  const activeNow = await dbEngine.getMembers(false).catch(() => []);
+  const resumedTarget = fsResumed && shResumed ? "both" : (fsResumed ? "firestore" : "sheets");
+  const nowIso = new Date().toISOString();
+  syncManager.broadcast("doc_change", {
+    action: "RECONCILE_RESUMED",
+    collection: "members",
+    resumedTarget,
+    forceSync: true,
+    count: activeNow.length,
+    timestamp: nowIso,
+  });
+  syncManager.broadcast("sync_pulse", {
+    action: "DB_RESUMED_RECONCILE",
+    resumedTarget,
+    count: activeNow.length,
+    timestamp: nowIso,
+  });
+
+  return reconciliation;
+}
+
 apiRouter.get(["/db/handshake", "/db/pulse"], async (req: Request, res: Response) => {
   try {
     markRemoteClientActivity();
-    const remoteModeCheck = await dbEngine.pullSyncModeFromFirestoreIfStale().catch(() => ({ changed: false, syncMode: getPublicSyncMode() }));
+    const remoteModeCheck = await dbEngine.pullSyncModeFromFirestoreIfStale().catch(() => ({ changed: false, firestoreResumed: false, sheetsResumed: false, syncMode: getPublicSyncMode() }));
     if (remoteModeCheck.changed) {
       syncManager.broadcast("sync_mode_changed", {
         ...remoteModeCheck.syncMode,
         timestamp: new Date().toISOString(),
       });
+      if (remoteModeCheck.firestoreResumed || remoteModeCheck.sheetsResumed) {
+        const tok = getRequestFirebaseIdToken();
+        const runTask = () => runResumeReconciliation({
+          firestoreResumed: remoteModeCheck.firestoreResumed,
+          sheetsResumed: remoteModeCheck.sheetsResumed,
+        }).catch(() => {});
+        if (tok) runWithFirebaseToken(tok, runTask);
+        else runTask();
+      }
     }
     if (isSheetsEnabled()) {
       await ensureFreshSheetSync(isAuthoritativeSheetReady() ? 5500 : 8500, 5000);
@@ -275,12 +333,21 @@ apiRouter.get(["/db/handshake", "/db/pulse"], async (req: Request, res: Response
 
 // Unified Dual-Database Operating Mode Endpoints (Firestore DB & Google Sheets DB)
 apiRouter.get("/sync/mode", async (req: Request, res: Response) => {
-  const remoteModeCheck = await dbEngine.pullSyncModeFromFirestoreIfStale().catch(() => ({ changed: false, syncMode: getPublicSyncMode() }));
+  const remoteModeCheck = await dbEngine.pullSyncModeFromFirestoreIfStale().catch(() => ({ changed: false, firestoreResumed: false, sheetsResumed: false, syncMode: getPublicSyncMode() }));
   if (remoteModeCheck.changed) {
     syncManager.broadcast("sync_mode_changed", {
       ...remoteModeCheck.syncMode,
       timestamp: new Date().toISOString(),
     });
+    if (remoteModeCheck.firestoreResumed || remoteModeCheck.sheetsResumed) {
+      const tok = getRequestFirebaseIdToken();
+      const runTask = () => runResumeReconciliation({
+        firestoreResumed: remoteModeCheck.firestoreResumed,
+        sheetsResumed: remoteModeCheck.sheetsResumed,
+      }).catch(() => {});
+      if (tok) runWithFirebaseToken(tok, runTask);
+      else runTask();
+    }
   }
   const caller = await authenticateRequest(req).catch(() => null);
   const isStaff = isPrivilegedStaffUser(caller);
@@ -325,33 +392,11 @@ apiRouter.post("/sync/mode", requireAdmin, async (req: Request, res: Response) =
       timestamp: new Date().toISOString(),
     });
 
-    const reconciliation: {
-      firestore?: any;
-      sheets?: any;
-    } = {};
-
-    // Lossless catch-up reconciliation whenever a paused database is turned back ON
-    if (transition.sheetsResumed) {
-      reconciliation.sheets = await reconcileSheetsOnResume();
-    }
-    if (transition.firestoreResumed) {
-      reconciliation.firestore = await dbEngine.reconcileActiveMembersToFirestore();
-    }
-
-    const anyReconciledMutations = Boolean(
-      (reconciliation.sheets && (reconciliation.sheets.pulledAdded > 0 || reconciliation.sheets.pulledUpdated > 0 || reconciliation.sheets.pulledDeleted > 0)) ||
-      (reconciliation.firestore && (reconciliation.firestore.upserted > 0 || reconciliation.firestore.deleted > 0))
-    );
-
-    if (anyReconciledMutations) {
-      const activeNow = await dbEngine.getMembers(false);
-      syncManager.broadcast("doc_change", {
-        action: "SET",
-        collection: "members",
-        count: activeNow.length,
-        timestamp: new Date().toISOString(),
-      });
-    }
+    // Lossless bidirectional catch-up reconciliation between DBs & all remote browsers whenever a paused DB resumes
+    const reconciliation = await runResumeReconciliation({
+      firestoreResumed: transition.firestoreResumed,
+      sheetsResumed: transition.sheetsResumed,
+    });
 
     res.json({
       success: true,
@@ -644,12 +689,18 @@ apiRouter.delete("/auth/users/:uid", requireAdmin, async (req: Request, res: Res
 apiRouter.get(["/members", "/db/records", "/db/members"], async (req: Request, res: Response) => {
   try {
     markRemoteClientActivity();
-    const remoteModeCheck = await dbEngine.pullSyncModeFromFirestoreIfStale().catch(() => ({ changed: false, syncMode: getPublicSyncMode() }));
+    const remoteModeCheck = await dbEngine.pullSyncModeFromFirestoreIfStale().catch(() => ({ changed: false, firestoreResumed: false, sheetsResumed: false, syncMode: getPublicSyncMode() }));
     if (remoteModeCheck.changed) {
       syncManager.broadcast("sync_mode_changed", {
         ...remoteModeCheck.syncMode,
         timestamp: new Date().toISOString(),
       });
+      if (remoteModeCheck.firestoreResumed || remoteModeCheck.sheetsResumed) {
+        await runResumeReconciliation({
+          firestoreResumed: remoteModeCheck.firestoreResumed,
+          sheetsResumed: remoteModeCheck.sheetsResumed,
+        }).catch(() => {});
+      }
     }
     const caller = await authenticateRequest(req).catch(() => null);
     const canViewPrivateFields = isPrivilegedStaffUser(caller);

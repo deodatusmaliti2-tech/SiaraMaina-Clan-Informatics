@@ -1065,25 +1065,43 @@
       } catch (e) {}
     },
 
-    // 10. Delete Member from Google Sheet (Authoritative 2-way sync)
+    // 10. Delete Member from Google Sheet (Authoritative 2-way sync across all remote hosts including GitHub Pages)
     deleteMember: async function(id, email) {
       var webAppUrl = this.getWebAppUrl();
       if (webAppUrl) {
+        var deletedViaProxy = false;
         try {
-          var host = typeof window !== 'undefined' && window.location ? window.location.hostname : '';
-          var isStaticHost = host && host.includes('github.io');
-          if (!isStaticHost && typeof fetch !== 'undefined') {
-            await fetch('/api/sheets/delete', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ webAppUrl: webAppUrl, id: id, email: email, ids: [id, email].filter(Boolean), action: 'delete' })
-            });
-          } else {
-            var url = webAppUrl + '?action=delete&id=' + encodeURIComponent(id || '') + '&email=' + encodeURIComponent(email || '');
-            await fetch(url, { method: 'GET', mode: 'no-cors' });
+          if (typeof fetch !== 'undefined') {
+            var apiUrl = (typeof window !== 'undefined' && typeof window.getBackendApiUrl === 'function')
+              ? window.getBackendApiUrl('/api/sheets/delete')
+              : '/api/sheets/delete';
+            var headers = (typeof window !== 'undefined' && typeof window.getAuthApiHeaders === 'function')
+              ? await window.getAuthApiHeaders(true)
+              : { 'Content-Type': 'application/json' };
+            var delCtrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+            var delTimer = delCtrl ? setTimeout(function() { try { delCtrl.abort(); } catch(_) {} }, 10000) : null;
+            try {
+              var res = await fetch(apiUrl, {
+                method: 'POST',
+                headers: headers,
+                body: JSON.stringify({ webAppUrl: webAppUrl, id: id, email: email, ids: [id, email].filter(Boolean), action: 'delete' }),
+                signal: delCtrl ? delCtrl.signal : undefined
+              });
+              if (res && res.ok) deletedViaProxy = true;
+            } finally {
+              if (delTimer) clearTimeout(delTimer);
+            }
           }
         } catch (e) {
           console.warn('[GoogleSheetsDB] deleteMember proxy notice:', e);
+        }
+        if (!deletedViaProxy) {
+          try {
+            var url = webAppUrl + '?action=delete&id=' + encodeURIComponent(id || '') + '&email=' + encodeURIComponent(email || '');
+            await fetch(url, { method: 'GET', mode: 'no-cors' });
+          } catch (fbErr) {
+            console.warn('[GoogleSheetsDB] deleteMember direct fallback notice:', fbErr);
+          }
         }
       }
 
@@ -1113,28 +1131,44 @@
       return { success: true, deletedId: id };
     },
 
-    // 11. Bulk Delete Members from Google Sheet
+    // 11. Bulk Delete Members from Google Sheet (across all remote hosts including GitHub Pages)
     batchDeleteMembers: async function(ids) {
       if (!Array.isArray(ids) || ids.length === 0) return { success: true, count: 0 };
       var webAppUrl = this.getWebAppUrl();
       if (webAppUrl) {
+        var batchDeletedViaProxy = false;
         try {
-          var host = typeof window !== 'undefined' && window.location ? window.location.hostname : '';
-          var isStaticHost = host && host.includes('github.io');
-          if (!isStaticHost && typeof fetch !== 'undefined') {
-            await fetch('/api/sheets/delete', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ webAppUrl: webAppUrl, ids: ids, action: 'delete' })
-            });
-          } else {
-            for (var i = 0; i < ids.length; i++) {
-              var url = webAppUrl + '?action=delete&id=' + encodeURIComponent(ids[i] || '');
-              await fetch(url, { method: 'GET', mode: 'no-cors' });
+          if (typeof fetch !== 'undefined') {
+            var apiUrl = (typeof window !== 'undefined' && typeof window.getBackendApiUrl === 'function')
+              ? window.getBackendApiUrl('/api/sheets/delete')
+              : '/api/sheets/delete';
+            var headers = (typeof window !== 'undefined' && typeof window.getAuthApiHeaders === 'function')
+              ? await window.getAuthApiHeaders(true)
+              : { 'Content-Type': 'application/json' };
+            var batchCtrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+            var batchTimer = batchCtrl ? setTimeout(function() { try { batchCtrl.abort(); } catch(_) {} }, 12000) : null;
+            try {
+              var res = await fetch(apiUrl, {
+                method: 'POST',
+                headers: headers,
+                body: JSON.stringify({ webAppUrl: webAppUrl, ids: ids, action: 'delete' }),
+                signal: batchCtrl ? batchCtrl.signal : undefined
+              });
+              if (res && res.ok) batchDeletedViaProxy = true;
+            } finally {
+              if (batchTimer) clearTimeout(batchTimer);
             }
           }
         } catch (e) {
           console.warn('[GoogleSheetsDB] batchDeleteMembers proxy notice:', e);
+        }
+        if (!batchDeletedViaProxy) {
+          try {
+            var batchUrl = webAppUrl + '?action=delete&id=' + encodeURIComponent(ids.join(',')) + '&ids=' + encodeURIComponent(ids.join(','));
+            await fetch(batchUrl, { method: 'GET', mode: 'no-cors' });
+          } catch (fbErr) {
+            console.warn('[GoogleSheetsDB] batchDeleteMembers direct fallback notice:', fbErr);
+          }
         }
       }
 
@@ -1157,30 +1191,48 @@
       return { success: true, count: ids.length };
     },
 
-    // 12. Save or Update Member to Google Sheet (Zero Duplicates Upsert)
+    // 12. Save or Update Member to Google Sheet (Zero Duplicates Upsert across all remote hosts including GitHub Pages)
     saveMember: async function(member) {
       if (!member) return null;
       var webAppUrl = this.getWebAppUrl();
       if (webAppUrl) {
+        var savedViaProxy = false;
         try {
-          var host = typeof window !== 'undefined' && window.location ? window.location.hostname : '';
-          var isStaticHost = host && host.includes('github.io');
-          if (!isStaticHost && typeof fetch !== 'undefined') {
-            await fetch('/api/sheets/push', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ webAppUrl: webAppUrl, member: member })
-            });
-          } else {
-            await fetch(webAppUrl, {
-              method: 'POST',
-              mode: 'no-cors',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify(member)
-            });
+          if (typeof fetch !== 'undefined') {
+            var apiUrl = (typeof window !== 'undefined' && typeof window.getBackendApiUrl === 'function')
+              ? window.getBackendApiUrl('/api/sheets/push')
+              : '/api/sheets/push';
+            var headers = (typeof window !== 'undefined' && typeof window.getAuthApiHeaders === 'function')
+              ? await window.getAuthApiHeaders(true)
+              : { 'Content-Type': 'application/json' };
+            var pushCtrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+            var pushTimer = pushCtrl ? setTimeout(function() { try { pushCtrl.abort(); } catch(_) {} }, 10000) : null;
+            try {
+              var res = await fetch(apiUrl, {
+                method: 'POST',
+                headers: headers,
+                body: JSON.stringify({ webAppUrl: webAppUrl, member: member }),
+                signal: pushCtrl ? pushCtrl.signal : undefined
+              });
+              if (res && res.ok) savedViaProxy = true;
+            } finally {
+              if (pushTimer) clearTimeout(pushTimer);
+            }
           }
         } catch (e) {
           console.warn('[GoogleSheetsDB] saveMember proxy notice:', e);
+        }
+        if (!savedViaProxy) {
+          try {
+            await fetch(webAppUrl, {
+              method: 'POST',
+              mode: 'no-cors',
+              headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+              body: JSON.stringify(member)
+            });
+          } catch (fbErr) {
+            console.warn('[GoogleSheetsDB] saveMember direct fallback notice:', fbErr);
+          }
         }
       }
 
@@ -1259,12 +1311,16 @@
           }
           this._lastSyncedHash = currentHash;
 
-          var resp = await fetch("/api/db/sync/records", {
+          var syncUrl = (typeof window !== 'undefined' && typeof window.getBackendApiUrl === 'function')
+            ? window.getBackendApiUrl("/api/db/sync/records")
+            : "/api/db/sync/records";
+          var syncHeaders = (typeof window !== 'undefined' && typeof window.getAuthApiHeaders === 'function')
+            ? await window.getAuthApiHeaders(true)
+            : { "Content-Type": "application/json" };
+          syncHeaders["X-Requested-With"] = "XMLHttpRequest";
+          var resp = await fetch(syncUrl, {
             method: "POST",
-            headers: { 
-              "Content-Type": "application/json",
-              "X-Requested-With": "XMLHttpRequest"
-            },
+            headers: syncHeaders,
             body: JSON.stringify({ records: sheetMembers, author: "google_sheets_autosync", source: "google_sheets" })
           });
           if (resp.ok) {
@@ -1286,15 +1342,17 @@
 
     startAutoSync: function(intervalMs) {
       if (this._autoSyncTimer) return;
-      // On Express-hosted origins, the backend server is the single Google Sheets sync hub
-      if (typeof window !== 'undefined' && window.location && window.location.hostname && !window.location.hostname.includes('github.io')) {
-        return;
-      }
-      var syncInterval = Math.max(180000, intervalMs || 300000); // Minimum 3 minutes
+      var syncInterval = Math.max(120000, intervalMs || 180000);
       var self = this;
       this._autoSyncTimer = setInterval(function() {
         if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
         if (typeof window !== 'undefined' && typeof window.isSheetsAutoSyncPaused === 'function' && window.isSheetsAutoSyncPaused()) return;
+        // Skip redundant client-side OAuth sheet reads when backend SSE/WS stream is healthy
+        var sseOk = Boolean(typeof window !== 'undefined' && window._sseStream && window._sseStream.readyState === 1);
+        var wsOk = Boolean(typeof window !== 'undefined' && window.supabaseRealtimeManager && window.supabaseRealtimeManager.isConnected);
+        if ((sseOk || wsOk) && !(typeof window !== 'undefined' && window.location && window.location.hostname && window.location.hostname.includes('github.io'))) {
+          return;
+        }
         if (self.getConnectedSheetId()) {
           self.syncSheetToApp();
         }

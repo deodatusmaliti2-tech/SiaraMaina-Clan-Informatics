@@ -47,6 +47,9 @@ const corsOptions: cors.CorsOptions = {
       allowedOrigins.includes(origin) ||
       origin.endsWith(".run.app") ||
       origin.endsWith(".ai.studio") ||
+      origin.endsWith(".researchlinktz.com") ||
+      origin.endsWith(".workers.dev") ||
+      origin.endsWith(".pages.dev") ||
       origin.includes("localhost") ||
       origin.includes("127.0.0.1")
     ) {
@@ -65,12 +68,13 @@ const corsOptions: cors.CorsOptions = {
     "X-Requested-With",
     "Accept",
     "Origin",
+    "If-None-Match",
     "X-Idempotency-Key",
     "X-Submission-Id",
     "Cache-Control",
     "Pragma"
   ],
-  exposedHeaders: ["Content-Length", "X-JSON-Sha", "X-Record-Count"],
+  exposedHeaders: ["Content-Length", "ETag", "X-JSON-Sha", "X-Record-Count"],
   maxAge: 86400
 };
 
@@ -85,12 +89,16 @@ app.use((req, res, next) => {
     (origin === "https://deodatusmaliti2-tech.github.io" ||
       origin.endsWith(".github.io") ||
       origin.endsWith(".ai.studio") ||
-      origin.endsWith(".run.app"))
+      origin.endsWith(".run.app") ||
+      origin.endsWith(".researchlinktz.com") ||
+      origin.endsWith(".workers.dev") ||
+      origin.endsWith(".pages.dev"))
   ) {
     res.setHeader("Access-Control-Allow-Origin", origin);
     res.setHeader("Access-Control-Allow-Credentials", "true");
     res.setHeader("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS, PATCH");
-    res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Firebase-Id-Token, X-Requested-With, Accept, Origin, X-Idempotency-Key, X-Submission-Id, Cache-Control, Pragma");
+    res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Firebase-Id-Token, X-Requested-With, Accept, Origin, If-None-Match, X-Idempotency-Key, X-Submission-Id, Cache-Control, Pragma");
+    res.setHeader("Access-Control-Expose-Headers", "Content-Length, ETag, X-JSON-Sha, X-Record-Count");
   }
   next();
 });
@@ -287,13 +295,14 @@ function resolveSpaEntry(): string {
   return path.join(process.cwd(), "index.html");
 }
 
-// Pre-compressed + ETag-cached SPA entry delivery (cuts ~2.4 MB index.html to ~420 KB on load & 0 bytes on 304)
+// Pre-compressed (Brotli + Gzip) + ETag-cached SPA entry delivery (cuts ~2.4 MB index.html to ~320 KB br / ~420 KB gzip & 0 bytes on 304)
 interface CachedSpaEntry {
   filePath: string;
   mtimeMs: number;
   etag: string;
   raw: Buffer;
   gzip: Buffer;
+  brotli: Buffer;
 }
 let spaEntryCache: CachedSpaEntry | null = null;
 
@@ -306,7 +315,13 @@ function getCompressedSpaEntry(): CachedSpaEntry {
   const raw = fs.readFileSync(filePath);
   const etag = `"spa-${crypto.createHash("sha1").update(raw).digest("hex").slice(0, 16)}"`;
   const gzip = zlib.gzipSync(raw, { level: 6 });
-  spaEntryCache = { filePath, mtimeMs: stat.mtimeMs, etag, raw, gzip };
+  const brotli = zlib.brotliCompressSync(raw, {
+    params: {
+      [zlib.constants.BROTLI_PARAM_QUALITY]: 5,
+      [zlib.constants.BROTLI_PARAM_MODE]: zlib.constants.BROTLI_MODE_TEXT,
+    },
+  });
+  spaEntryCache = { filePath, mtimeMs: stat.mtimeMs, etag, raw, gzip, brotli };
   return spaEntryCache;
 }
 
@@ -324,6 +339,11 @@ function sendCompressedSpaEntry(req: express.Request, res: express.Response) {
     }
 
     const acceptEncoding = String(req.headers["accept-encoding"] || "");
+    if (/\bbr\b/i.test(acceptEncoding) && entry.brotli.length < entry.gzip.length) {
+      res.setHeader("Content-Encoding", "br");
+      res.setHeader("Content-Length", String(entry.brotli.length));
+      return res.status(200).end(entry.brotli);
+    }
     if (/\bgzip\b/i.test(acceptEncoding)) {
       res.setHeader("Content-Encoding", "gzip");
       res.setHeader("Content-Length", String(entry.gzip.length));
@@ -385,6 +405,7 @@ interface StaticCompressedEntry {
   contentType: string;
   raw: Buffer;
   gzip: Buffer;
+  brotli: Buffer;
 }
 const staticCompressedCache = new Map<string, StaticCompressedEntry>();
 
@@ -410,7 +431,13 @@ function createCompressedStaticMiddleware(rootDir: string, fixedRelPath?: string
         const raw = fs.readFileSync(fullPath);
         const etag = `"st-${crypto.createHash("sha1").update(raw).digest("hex").slice(0, 16)}"`;
         const gzip = zlib.gzipSync(raw, { level: 6 });
-        entry = { mtimeMs: stat.mtimeMs, etag, contentType, raw, gzip };
+        const brotli = zlib.brotliCompressSync(raw, {
+          params: {
+            [zlib.constants.BROTLI_PARAM_QUALITY]: 5,
+            [zlib.constants.BROTLI_PARAM_MODE]: zlib.constants.BROTLI_MODE_TEXT,
+          },
+        });
+        entry = { mtimeMs: stat.mtimeMs, etag, contentType, raw, gzip, brotli };
         if (staticCompressedCache.size > 64) {
           const oldestKey = staticCompressedCache.keys().next().value;
           if (oldestKey) staticCompressedCache.delete(oldestKey);
@@ -445,6 +472,12 @@ function createCompressedStaticMiddleware(rootDir: string, fixedRelPath?: string
       }
 
       const acceptEncoding = String(req.headers["accept-encoding"] || "");
+      const useBrotli = /\bbr\b/i.test(acceptEncoding) && entry.brotli.length < entry.gzip.length && entry.brotli.length < entry.raw.length;
+      if (useBrotli) {
+        res.setHeader("Content-Encoding", "br");
+        res.setHeader("Content-Length", String(entry.brotli.length));
+        return req.method === "HEAD" ? res.status(200).end() : res.status(200).end(entry.brotli);
+      }
       const useGzip = /\bgzip\b/i.test(acceptEncoding) && entry.gzip.length < entry.raw.length;
       if (useGzip) {
         res.setHeader("Content-Encoding", "gzip");

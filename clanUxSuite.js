@@ -355,8 +355,10 @@
       ".cux-hub-tile-title { font-size:0.82rem; font-weight:800; color:#0f291e; }",
       ".cux-hub-tile-desc { font-size:0.72rem; color:#576f62; line-height:1.35; }",
 
-      /* Parent Picker Popover for Quick-Add Parent */
-      "@media (max-width: 640px) { .cux-strip { padding:7px 12px; } .cux-modal { max-height:92vh; border-radius:12px; } .cux-modal-head, .cux-modal-body { padding:14px 16px; } }"
+      /* Parent Picker Popover & Mobile Performance/Ergonomics */
+      "@media (max-width: 1024px) { .cux-modal-backdrop { -webkit-backdrop-filter:none !important; backdrop-filter:none !important; background:rgba(7,28,19,0.72) !important; } }",
+      "@media (max-width: 768px) { .cux-strip { padding:6px 10px; gap:6px; flex-wrap:nowrap; overflow-x:auto; -webkit-overflow-scrolling:touch; scrollbar-width:none; } .cux-strip::-webkit-scrollbar { display:none; } .cux-strip-group { flex-wrap:nowrap; flex-shrink:0; } .cux-strip-label { display:none; } .cux-btn { min-height:36px; padding:6px 10px; font-size:0.74rem; } }",
+      "@media (max-width: 640px) { .cux-modal-backdrop { padding:0 !important; align-items:flex-end !important; } .cux-modal { width:100% !important; max-height:92dvh !important; border-radius:16px 16px 0 0 !important; padding-bottom:env(safe-area-inset-bottom, 0px); } .cux-modal-head, .cux-modal-body { padding:14px 16px; } .cux-modal-close { min-height:38px; padding:6px 12px; } }"
     ].join("\n");
     document.head.appendChild(style);
   }
@@ -1648,24 +1650,19 @@
       };
     }
 
-    // Observe Member Detail Drawer overlay appearing in DOM
+    // Observe Member Detail Drawer overlay appearing as direct child of document.body (subtree:false avoids scanning every card/SVG insertion)
     var bodyObs = new MutationObserver(function (mutations) {
       for (var i = 0; i < mutations.length; i++) {
         var added = mutations[i].addedNodes;
         for (var j = 0; j < added.length; j++) {
           var node = added[j];
-          if (node && node.nodeType === 1) {
-            if (node.id === "memberDetailDrawerOverlay") {
-              enhanceOpenMemberDrawer(node);
-            } else if (node.querySelector) {
-              var innerOverlay = node.querySelector("#memberDetailDrawerOverlay");
-              if (innerOverlay) enhanceOpenMemberDrawer(innerOverlay);
-            }
+          if (node && node.nodeType === 1 && node.id === "memberDetailDrawerOverlay") {
+            enhanceOpenMemberDrawer(node);
           }
         }
       }
     });
-    bodyObs.observe(document.body, { childList: true, subtree: true });
+    bodyObs.observe(document.body, { childList: true, subtree: false });
 
     // Refresh counters cleanly after initial auth & data loads settle
     setTimeout(updateStripCounters, 1200);
