@@ -21407,9 +21407,11 @@ SiaraMaina Clan Council & Administration`;
         filtered.length + " profile(s) displayed.";
 
       var pageBatchSize = getCataloguePageSize();
-      var countToRender = (preserveViewScroll && _catalogueRenderedCount > pageBatchSize)
-        ? Math.min(_catalogueRenderedCount, filtered.length)
-        : Math.min(pageBatchSize, filtered.length);
+      var countToRender = (viewStyle === "generation")
+        ? filtered.length
+        : ((preserveViewScroll && _catalogueRenderedCount > pageBatchSize)
+          ? Math.min(_catalogueRenderedCount, filtered.length)
+          : Math.min(pageBatchSize, filtered.length));
 
       _catalogueAllFiltered = filtered;
       _catalogueRenderedCount = countToRender;

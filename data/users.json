@@ -28,9 +28,9 @@
     "roleAssignedBy": "deodatusmaliti2@gmail.com",
     "provisionedBy": "deodatusmaliti2@gmail.com",
     "id": "31CuDnn7xWbuN5jr1jbV5yM5HXZ2",
+    "updatedBy": "deodatusmaliti2@gmail.com",
     "registeredRemotely": true,
-    "provider": "password",
-    "updatedBy": "deodatusmaliti2@gmail.com"
+    "provider": "password"
   },
   {
     "uid": "8VcrC7dyZZSk3ifR7ZxGKKg4mtJ2",
@@ -49,19 +49,19 @@
     "id": "8VcrC7dyZZSk3ifR7ZxGKKg4mtJ2"
   },
   {
-    "active": true,
-    "createdAt": "2026-11-30T13:55:13.245Z",
     "pendingRoleAssignment": false,
-    "uid": "YH004ws22vRDhUxcn6Zun2uKR9i2",
-    "lastLoginAt": "2026-11-30T13:55:07.424Z",
+    "createdAt": "2026-11-30T13:55:13.245Z",
     "displayName": "jackson patrick",
-    "branch": "general",
-    "updatedAt": "2026-11-30T14:30:39.975Z",
-    "role": "editor",
-    "registeredRemotely": true,
-    "email": "jpatrick.ict@gmail.com",
     "approved": true,
+    "registeredRemotely": true,
+    "lastLoginAt": "2026-11-30T13:55:07.424Z",
+    "uid": "YH004ws22vRDhUxcn6Zun2uKR9i2",
+    "branch": "general",
     "updatedBy": "deodatusmaliti2@gmail.com",
+    "updatedAt": "2026-11-30T14:30:39.975Z",
+    "email": "jpatrick.ict@gmail.com",
+    "role": "editor",
+    "active": true,
     "id": "YH004ws22vRDhUxcn6Zun2uKR9i2"
   }
 ]
