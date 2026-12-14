@@ -443,7 +443,7 @@
     var style = document.createElement("style");
     style.id = "clanHeritageSuiteStyles";
     style.textContent = [
-      ".chs-overlay { position:fixed !important; inset:0 !important; z-index:2147483645 !important; background:rgba(7,26,18,0.65); backdrop-filter:blur(4px); display:flex !important; align-items:center; justify-content:center; padding:14px; animation:chsFadeIn .15s ease; box-sizing:border-box; }",
+      ".chs-overlay { position:fixed !important; inset:0 !important; z-index:2147483647 !important; background:rgba(7,26,18,0.65); backdrop-filter:blur(4px); display:flex !important; align-items:center; justify-content:center; padding:14px; animation:chsFadeIn .15s ease; box-sizing:border-box; }",
       "@keyframes chsFadeIn { from { opacity:0; } to { opacity:1; } }",
       ".chs-modal { background:#ffffff; color:#11261c; width:min(940px,100%); max-height:92vh; border-radius:14px; border:1px solid #d5e3d9; box-shadow:0 24px 60px rgba(4,24,15,0.3); display:flex; flex-direction:column; overflow:hidden; font-family:inherit; }",
       ".chs-modal-head { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:14px 20px; background:linear-gradient(135deg,#0f3c2a 0%,#18573d 100%); color:#ffffff; border-bottom:2px solid #e9bf52; }",
@@ -521,9 +521,40 @@
   // ==========================================================================
   // MODAL SHELL (SINGLE REUSABLE CENTERED OVERLAY — ZERO SCROLL NEEDED)
   // ==========================================================================
-  function closeChsModal() {
+  var _chsEscHandler = null;
+  var _chsFsHandler = null;
+
+  function getChsModalHost() {
+    return (
+      document.fullscreenElement ||
+      document.webkitFullscreenElement ||
+      document.mozFullScreenElement ||
+      document.msFullscreenElement ||
+      document.body
+    );
+  }
+
+  function syncChsModalMount() {
     var existing = document.getElementById("chsModalOverlay");
-    if (existing) existing.remove();
+    if (!existing) return;
+    var host = getChsModalHost();
+    if (host && existing.parentNode !== host) {
+      host.appendChild(existing);
+    }
+  }
+
+  function closeChsModal() {
+    if (_chsEscHandler) {
+      document.removeEventListener("keydown", _chsEscHandler);
+      _chsEscHandler = null;
+    }
+    if (_chsFsHandler) {
+      document.removeEventListener("fullscreenchange", _chsFsHandler);
+      document.removeEventListener("webkitfullscreenchange", _chsFsHandler);
+      _chsFsHandler = null;
+    }
+    var existing = document.getElementById("chsModalOverlay");
+    if (existing && existing.parentNode) existing.parentNode.removeChild(existing);
   }
   window.closeClanHeritageModal = closeChsModal;
 
@@ -551,7 +582,7 @@
     var overlay = document.createElement("div");
     overlay.id = "chsModalOverlay";
     overlay.className = "chs-overlay";
-    overlay.style.cssText = "position:fixed;inset:0;z-index:2147483645;display:flex;align-items:center;justify-content:center;";
+    overlay.style.cssText = "position:fixed;inset:0;z-index:2147483647;display:flex;align-items:center;justify-content:center;";
     overlay.innerHTML =
       '<div class="chs-modal" role="dialog" aria-modal="true" aria-label="' + esc(title) + '">' +
         '<div class="chs-modal-head">' +
@@ -568,17 +599,22 @@
     overlay.addEventListener("click", function (ev) {
       if (ev.target === overlay && Date.now() - openedAt > 180) closeChsModal();
     });
-    document.body.appendChild(overlay);
+    getChsModalHost().appendChild(overlay);
     var closeBtn = document.getElementById("chsModalCloseBtn");
     if (closeBtn) closeBtn.onclick = closeChsModal;
 
-    var escHandler = function (ev) {
+    _chsEscHandler = function (ev) {
       if (ev.key === "Escape") {
         closeChsModal();
-        document.removeEventListener("keydown", escHandler);
       }
     };
-    document.addEventListener("keydown", escHandler);
+    document.addEventListener("keydown", _chsEscHandler);
+
+    _chsFsHandler = function () {
+      syncChsModalMount();
+    };
+    document.addEventListener("fullscreenchange", _chsFsHandler);
+    document.addEventListener("webkitfullscreenchange", _chsFsHandler);
 
     if (typeof onReady === "function") {
       try {

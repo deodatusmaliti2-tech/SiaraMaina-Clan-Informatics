@@ -313,7 +313,7 @@
       ".cux-quick-add-btn:hover { background:rgba(233,191,82,0.24); border-color:#e9bf52; color:#ffffff; }",
 
       /* Unified Modal Shell */
-      ".cux-modal-backdrop { position:fixed; inset:0; background:rgba(7,28,19,0.56); backdrop-filter:blur(3px); z-index:2147483645; display:flex; align-items:center; justify-content:center; padding:16px; }",
+      ".cux-modal-backdrop { position:fixed !important; inset:0 !important; background:rgba(7,28,19,0.56); backdrop-filter:blur(3px); z-index:2147483647 !important; display:flex !important; align-items:center; justify-content:center; padding:16px; }",
       ".cux-modal { width:min(780px, 100%); max-height:min(86vh, 820px); background:#ffffff; border:1px solid #d4e2d8; border-radius:14px; box-shadow:0 22px 54px rgba(4,24,16,0.28); display:flex; flex-direction:column; overflow:hidden; color:#102a1f; }",
       ".cux-modal-head { display:flex; align-items:flex-start; justify-content:space-between; gap:16px; padding:18px 22px 14px; border-bottom:1px solid #e3ece5; background:#f8fbf9; }",
       ".cux-modal-title { margin:0; font-size:1.08rem; font-weight:800; color:#0b2f20; letter-spacing:-0.01em; }",
@@ -364,7 +364,38 @@
   // ==========================================================================
   // MODAL HELPER (Esc to close, backdrop click to close, zero body lock bugs)
   // ==========================================================================
+  var _cuxKeyHandler = null;
+  var _cuxFsHandler = null;
+
+  function getCuxModalHost() {
+    return (
+      document.fullscreenElement ||
+      document.webkitFullscreenElement ||
+      document.mozFullScreenElement ||
+      document.msFullscreenElement ||
+      document.body
+    );
+  }
+
+  function syncCuxModalMount() {
+    var existing = document.getElementById("cuxModalBackdrop");
+    if (!existing) return;
+    var host = getCuxModalHost();
+    if (host && existing.parentNode !== host) {
+      host.appendChild(existing);
+    }
+  }
+
   function closeCuxModal() {
+    if (_cuxKeyHandler) {
+      document.removeEventListener("keydown", _cuxKeyHandler);
+      _cuxKeyHandler = null;
+    }
+    if (_cuxFsHandler) {
+      document.removeEventListener("fullscreenchange", _cuxFsHandler);
+      document.removeEventListener("webkitfullscreenchange", _cuxFsHandler);
+      _cuxFsHandler = null;
+    }
     var existing = document.getElementById("cuxModalBackdrop");
     if (existing && existing.parentNode) existing.parentNode.removeChild(existing);
   }
@@ -372,9 +403,28 @@
 
   function openCuxModal(title, subtitle, bodyHtml, onReady) {
     closeCuxModal();
+    if (typeof window.closeClanHeritageModal === "function") {
+      try { window.closeClanHeritageModal(); } catch (_e) {}
+    }
+    if (typeof window.closeAllMenus === "function") {
+      try { window.closeAllMenus(); } catch (_e) {}
+    }
+    if (typeof window.closeMobileMenu === "function") {
+      try { window.closeMobileMenu(); } catch (_e) {}
+    }
+    var openDrawer = document.getElementById("memberDetailDrawerOverlay");
+    if (openDrawer) {
+      if (typeof window.closeMemberDetailDrawer === "function") {
+        try { window.closeMemberDetailDrawer(true); } catch (_e) { openDrawer.remove(); }
+      } else {
+        openDrawer.remove();
+      }
+    }
+
     var backdrop = document.createElement("div");
     backdrop.id = "cuxModalBackdrop";
     backdrop.className = "cux-modal-backdrop";
+    backdrop.style.cssText = "position:fixed;inset:0;z-index:2147483647;display:flex;align-items:center;justify-content:center;";
     backdrop.setAttribute("role", "dialog");
     backdrop.setAttribute("aria-modal", "true");
     backdrop.innerHTML =
@@ -392,18 +442,23 @@
     backdrop.addEventListener("click", function (e) {
       if (e.target === backdrop) closeCuxModal();
     });
-    document.body.appendChild(backdrop);
+    getCuxModalHost().appendChild(backdrop);
 
     var closeBtn = document.getElementById("cuxModalCloseBtn");
     if (closeBtn) closeBtn.onclick = closeCuxModal;
 
-    var onKey = function (e) {
+    _cuxKeyHandler = function (e) {
       if (e.key === "Escape") {
         closeCuxModal();
-        document.removeEventListener("keydown", onKey);
       }
     };
-    document.addEventListener("keydown", onKey);
+    document.addEventListener("keydown", _cuxKeyHandler);
+
+    _cuxFsHandler = function () {
+      syncCuxModalMount();
+    };
+    document.addEventListener("fullscreenchange", _cuxFsHandler);
+    document.addEventListener("webkitfullscreenchange", _cuxFsHandler);
 
     if (typeof onReady === "function") {
       onReady(document.getElementById("cuxModalBody"));

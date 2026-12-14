@@ -1099,15 +1099,46 @@
           try {
             let selfDoc = null;
             let fetchedFromServer = false;
+            const withPermTimeout = function(p, ms) {
+              return new Promise(function(resolve, reject) {
+                var done = false;
+                var t = setTimeout(function() {
+                  if (!done) { done = true; reject(new Error("Firestore permission check timed out")); }
+                }, ms);
+                Promise.resolve(p).then(
+                  function(v) { if (!done) { done = true; clearTimeout(t); resolve(v); } },
+                  function(e) { if (!done) { done = true; clearTimeout(t); reject(e); } }
+                );
+              });
+            };
+            const fetchPermRest = async function(restToken) {
+              const ctrl = (typeof AbortController !== "undefined") ? new AbortController() : null;
+              const timer = ctrl ? setTimeout(function() { try { ctrl.abort(); } catch(_) {} }, 6000) : null;
+              try {
+                const res = await fetch(getFirestoreUsersRestBaseUrl() + "/" + encodeURIComponent(activeUser.uid), {
+                  headers: { "Authorization": "Bearer " + restToken },
+                  signal: ctrl ? ctrl.signal : undefined
+                });
+                if (res.ok && typeof fromClientFirestoreRestDoc === "function") {
+                  selfDoc = fromClientFirestoreRestDoc(await res.json());
+                  fetchedFromServer = true;
+                } else if (res.status === 404) {
+                  selfDoc = null;
+                  fetchedFromServer = true;
+                }
+              } finally {
+                if (timer) clearTimeout(timer);
+              }
+            };
             if (modDb && modAuth && modAuth.currentUser && activeUser.uid) {
               const selfRef = doc(modDb, "users", activeUser.uid);
               try {
                 if (typeof getDocFromServer === "function") {
-                  const snap = await getDocFromServer(selfRef);
+                  const snap = await withPermTimeout(getDocFromServer(selfRef), 6000);
                   fetchedFromServer = true;
                   if (snap && snap.exists()) selfDoc = snap.data();
                 } else {
-                  const snap = await getDoc(selfRef);
+                  const snap = await withPermTimeout(getDoc(selfRef), 6000);
                   fetchedFromServer = !(snap && snap.metadata && snap.metadata.fromCache);
                   if (snap && snap.exists()) selfDoc = snap.data();
                 }
@@ -1117,16 +1148,7 @@
                   try {
                     const restToken = await window.getFirebaseFreshIdToken();
                     if (restToken) {
-                      const res = await fetch(getFirestoreUsersRestBaseUrl() + "/" + encodeURIComponent(activeUser.uid), {
-                        headers: { "Authorization": "Bearer " + restToken }
-                      });
-                      if (res.ok && typeof fromClientFirestoreRestDoc === "function") {
-                        selfDoc = fromClientFirestoreRestDoc(await res.json());
-                        fetchedFromServer = true;
-                      } else if (res.status === 404) {
-                        selfDoc = null;
-                        fetchedFromServer = true;
-                      }
+                      await fetchPermRest(restToken);
                     }
                   } catch (_) {}
                 }
@@ -1134,16 +1156,7 @@
             } else if (typeof window.getFirebaseFreshIdToken === "function" && typeof getFirestoreUsersRestBaseUrl === "function" && activeUser.uid) {
               const restToken = await window.getFirebaseFreshIdToken();
               if (restToken) {
-                const res = await fetch(getFirestoreUsersRestBaseUrl() + "/" + encodeURIComponent(activeUser.uid), {
-                  headers: { "Authorization": "Bearer " + restToken }
-                });
-                if (res.ok && typeof fromClientFirestoreRestDoc === "function") {
-                  selfDoc = fromClientFirestoreRestDoc(await res.json());
-                  fetchedFromServer = true;
-                } else if (res.status === 404) {
-                  selfDoc = null;
-                  fetchedFromServer = true;
-                }
+                await fetchPermRest(restToken);
               }
             }
             if (!fetchedFromServer) {
@@ -2438,17 +2451,33 @@
         }
       }
 
+      function runPromiseWithTimeout(promise, ms, label) {
+        return new Promise(function(resolve, reject) {
+          var settled = false;
+          var timer = setTimeout(function() {
+            if (!settled) {
+              settled = true;
+              reject(new Error((label || "Operation") + " timed out after " + ms + "ms"));
+            }
+          }, ms);
+          Promise.resolve(promise).then(
+            function(val) { if (!settled) { settled = true; clearTimeout(timer); resolve(val); } },
+            function(err) { if (!settled) { settled = true; clearTimeout(timer); reject(err); } }
+          );
+        });
+      }
+
       // Global Helper: Retrieve fresh Firebase ID token for authenticated server & REST Firestore writes
       window.getFirebaseFreshIdToken = async function(forceRefresh) {
         const force = Boolean(forceRefresh);
         try {
           if (modAuth && modAuth.currentUser && typeof modAuth.currentUser.getIdToken === "function") {
-            return await modAuth.currentUser.getIdToken(force);
+            return await runPromiseWithTimeout(modAuth.currentUser.getIdToken(force), 6000, "modAuth.getIdToken");
           }
         } catch (e) {}
         try {
           if (typeof auth !== "undefined" && auth && auth.currentUser && typeof auth.currentUser.getIdToken === "function") {
-            return await auth.currentUser.getIdToken(force);
+            return await runPromiseWithTimeout(auth.currentUser.getIdToken(force), 6000, "auth.getIdToken");
           }
         } catch (e) {}
         try {
@@ -2523,6 +2552,12 @@
           }
         } catch (_) {}
 
+        if (typeof clean.photo === "string" && clean.photo.indexOf("data:") === 0) {
+          // Avoid tripling large base64 images across photo/storedPhoto/photoUrl which would breach Firestore's 1 MiB document limit
+          if (clean.photo.length > 850000) clean.photo = clean.photo.slice(0, 850000);
+          clean.storedPhoto = "";
+          clean.photoUrl = "";
+        }
         if (typeof clean.firstName !== "string") clean.firstName = "";
         if (typeof clean.middleName !== "string") clean.middleName = "";
         if (typeof clean.lastName !== "string") clean.lastName = "";
@@ -2578,43 +2613,59 @@
           return { ok: false, reason: "invalid_record", error: "Missing member ID" };
         }
 
-        // Strategy 1: Modular Firebase SDK (if signed in on modAuth)
+        let sdkTimeoutOrNetworkErr = null;
+
+        // Strategy 1: Modular Firebase SDK (with 8s timeout; falls through to REST API if WebChannel stalls)
         if (modDb && modAuth && modAuth.currentUser) {
           try {
-            await setDoc(doc(modDb, "members", clean.id), clean, { merge: true });
+            await runPromiseWithTimeout(setDoc(doc(modDb, "members", clean.id), clean, { merge: true }), 8000, "Firestore setDoc");
             console.log("✓ Member committed directly to Cloud Firestore (Modular SDK):", clean.id);
             return { ok: true, id: clean.id };
           } catch (err) {
             const code = String((err && err.code) || "").toLowerCase();
+            const msg = String((err && err.message) || err || "");
             if (code.includes("permission-denied")) {
               window._firestoreSelfUserVerifiedFromServer = false;
               window.ensureFirestoreWritePermissionChecked(true).catch(function() {});
+              handleFirestoreQuotaOrError(err, "cloudFirestoreSaveMember:modular", OperationType.WRITE, "members/" + clean.id);
+              console.warn("[cloudFirestoreSaveMember] Modular Firestore write failed:", err);
+              return { ok: false, reason: err && err.code ? err.code : "write_failed", error: msg };
             }
-            handleFirestoreQuotaOrError(err, "cloudFirestoreSaveMember:modular", OperationType.WRITE, "members/" + clean.id);
-            console.warn("[cloudFirestoreSaveMember] Modular Firestore write failed:", err);
-            return { ok: false, reason: err && err.code ? err.code : "write_failed", error: (err && err.message) || String(err) };
+            if (code.includes("resource-exhausted")) {
+              handleFirestoreQuotaOrError(err, "cloudFirestoreSaveMember:modular", OperationType.WRITE, "members/" + clean.id);
+              return { ok: false, reason: "quota_exhausted", error: msg };
+            }
+            sdkTimeoutOrNetworkErr = msg;
+            console.warn("[cloudFirestoreSaveMember] Modular SDK write stalled/failed, falling back to REST API:", msg);
           }
         }
 
-        // Strategy 2: Compat Firebase SDK (matches email/password & Google SSO signInWithPopup)
-        if (typeof db !== "undefined" && db && typeof auth !== "undefined" && auth && auth.currentUser) {
+        // Strategy 2: Compat Firebase SDK (with 8s timeout; falls through to REST API if stalled)
+        if (!sdkTimeoutOrNetworkErr && typeof db !== "undefined" && db && typeof auth !== "undefined" && auth && auth.currentUser) {
           try {
-            await db.collection("members").doc(clean.id).set(clean, { merge: true });
+            await runPromiseWithTimeout(db.collection("members").doc(clean.id).set(clean, { merge: true }), 8000, "Firestore compat set");
             console.log("✓ Member committed directly to Cloud Firestore (Compat SDK):", clean.id);
             return { ok: true, id: clean.id };
           } catch (err) {
             const code = String((err && err.code) || "").toLowerCase();
+            const msg = String((err && err.message) || err || "");
             if (code.includes("permission-denied")) {
               window._firestoreSelfUserVerifiedFromServer = false;
               window.ensureFirestoreWritePermissionChecked(true).catch(function() {});
+              handleFirestoreQuotaOrError(err, "cloudFirestoreSaveMember:compat", OperationType.WRITE, "members/" + clean.id);
+              console.warn("[cloudFirestoreSaveMember] Compat Firestore write failed:", err);
+              return { ok: false, reason: err && err.code ? err.code : "write_failed", error: msg };
             }
-            handleFirestoreQuotaOrError(err, "cloudFirestoreSaveMember:compat", OperationType.WRITE, "members/" + clean.id);
-            console.warn("[cloudFirestoreSaveMember] Compat Firestore write failed:", err);
-            return { ok: false, reason: err && err.code ? err.code : "write_failed", error: (err && err.message) || String(err) };
+            if (code.includes("resource-exhausted")) {
+              handleFirestoreQuotaOrError(err, "cloudFirestoreSaveMember:compat", OperationType.WRITE, "members/" + clean.id);
+              return { ok: false, reason: "quota_exhausted", error: msg };
+            }
+            sdkTimeoutOrNetworkErr = msg;
+            console.warn("[cloudFirestoreSaveMember] Compat SDK write stalled/failed, falling back to REST API:", msg);
           }
         }
 
-        // Strategy 3: Authenticated Firestore REST API using fresh Firebase ID token (handles Identity Toolkit REST sessions)
+        // Strategy 3: Authenticated Firestore REST API using fresh Firebase ID token (handles Identity Toolkit REST sessions & WebChannel stalls)
         try {
           const restToken = await window.getFirebaseFreshIdToken();
           if (restToken) {
@@ -2632,14 +2683,22 @@
               "/databases/" + encodeURIComponent(customDbId) +
               "/documents/members/" + encodeURIComponent(clean.id) +
               "?" + qs.toString();
-            const restRes = await fetch(restUrl, {
-              method: "PATCH",
-              headers: {
-                "Authorization": "Bearer " + restToken,
-                "Content-Type": "application/json"
-              },
-              body: JSON.stringify({ fields })
-            });
+            const restCtrl = (typeof AbortController !== "undefined") ? new AbortController() : null;
+            const restTimer = restCtrl ? setTimeout(function() { try { restCtrl.abort(); } catch(_) {} }, 9000) : null;
+            let restRes;
+            try {
+              restRes = await fetch(restUrl, {
+                method: "PATCH",
+                headers: {
+                  "Authorization": "Bearer " + restToken,
+                  "Content-Type": "application/json"
+                },
+                body: JSON.stringify({ fields }),
+                signal: restCtrl ? restCtrl.signal : undefined
+              });
+            } finally {
+              if (restTimer) clearTimeout(restTimer);
+            }
             if (restRes.ok) {
               console.log("✓ Member committed directly to Cloud Firestore (REST API):", clean.id);
               return { ok: true, id: clean.id };
@@ -2651,8 +2710,14 @@
           }
         } catch (restErr) {
           console.warn("[cloudFirestoreSaveMember] REST fallback notice:", restErr);
+          if (sdkTimeoutOrNetworkErr) {
+            return { ok: false, reason: "network_timeout", error: sdkTimeoutOrNetworkErr };
+          }
         }
 
+        if (sdkTimeoutOrNetworkErr) {
+          return { ok: false, reason: "network_timeout", error: sdkTimeoutOrNetworkErr };
+        }
         return { ok: false, reason: "not_signed_in", error: "Not signed into Firebase Authentication" };
       };
 
@@ -12502,11 +12567,19 @@ function doGet(e) {
 
           for (var attempt = 0; attempt < 2; attempt++) {
             try {
-              var res = await fetch(getBackendApiUrl("/api/sheets/push"), {
-                method: "POST",
-                headers: pushHeaders,
-                body: JSON.stringify(bodyPayload)
-              });
+              var pushCtrl = (typeof AbortController !== "undefined") ? new AbortController() : null;
+              var pushTimer = pushCtrl ? setTimeout(function() { try { pushCtrl.abort(); } catch(_) {} }, 15000) : null;
+              var res;
+              try {
+                res = await fetch(getBackendApiUrl("/api/sheets/push"), {
+                  method: "POST",
+                  headers: pushHeaders,
+                  body: JSON.stringify(bodyPayload),
+                  signal: pushCtrl ? pushCtrl.signal : undefined
+                });
+              } finally {
+                if (pushTimer) clearTimeout(pushTimer);
+              }
               var parsedRes = await parseSheetsProxyResponse(res);
               if (parsedRes.isJson && parsedRes.data) {
                 lastResult = parsedRes.data;
@@ -19914,6 +19987,13 @@ SiaraMaina Clan Council & Administration`;
           id === "treePrintStudioModal" ||
           id === "treeExportStudioModal" ||
           id === "inAppPrintPreviewModal";
+        if (id === "profileModal") {
+          var pSubmit = el.querySelector('button[type="submit"]');
+          if (pSubmit) {
+            pSubmit.disabled = false;
+            pSubmit.textContent = "Save Profile";
+          }
+        }
         if (isDynamicPreviewModal) {
           el.remove();
         } else {
@@ -23456,6 +23536,345 @@ updateInviteLink();
     }
     window.addTreeNodeSiblings = addTreeNodeSiblings;
 
+    function resolvePrimaryParentRecordForTree(rec) {
+      if (!rec) return null;
+      var recCleanId = cleanTreeMemberId(rec.id);
+      var fId = rec.fatherId ? cleanTreeMemberId(rec.fatherId) : "";
+      var mId = rec.motherId ? cleanTreeMemberId(rec.motherId) : "";
+      var fRec = (fId && fId !== recCleanId && typeof findRecord === "function") ? findRecord(fId) : null;
+      var mRec = (mId && mId !== recCleanId && typeof findRecord === "function") ? findRecord(mId) : null;
+      if (fRec && !mRec) return fRec;
+      if (mRec && !fRec) return mRec;
+      if (!fRec && !mRec) return null;
+
+      // Verify which parent actually parents this member in childrenOf(), preferring the bloodline parent with clan ancestors
+      var fHasChild = typeof childrenOf === "function" && childrenOf(cleanTreeMemberId(fRec.id)).some(function(c) { return cleanTreeMemberId(c && c.id) === recCleanId; });
+      var mHasChild = typeof childrenOf === "function" && childrenOf(cleanTreeMemberId(mRec.id)).some(function(c) { return cleanTreeMemberId(c && c.id) === recCleanId; });
+      if (mHasChild && !fHasChild) return mRec;
+      if (fHasChild && !mHasChild) return fRec;
+
+      var fHasAnc = Boolean((fRec.fatherId && findRecord(cleanTreeMemberId(fRec.fatherId))) || (fRec.motherId && findRecord(cleanTreeMemberId(fRec.motherId))));
+      var mHasAnc = Boolean((mRec.fatherId && findRecord(cleanTreeMemberId(mRec.fatherId))) || (mRec.motherId && findRecord(cleanTreeMemberId(mRec.motherId))));
+      if (mHasAnc && !fHasAnc) return mRec;
+      return fRec;
+    }
+
+    function getTreeNodeLineageExpansionInfo(memberId, nodeDatum) {
+      var cleanId = cleanTreeMemberId(memberId);
+      var empty = {
+        memberRecord: null,
+        fatherRecord: null,
+        motherRecord: null,
+        immediateParent: null,
+        immediateParentId: "",
+        coParent: null,
+        ancestors: [],
+        topMostAncestor: null,
+        topMostAncestorId: "",
+        parentsLabel: "",
+        canAddParents: false,
+        parentsMode: "",
+        parentsDisabledReason: "No recorded parents in clan directory",
+        canAddAncestors: false,
+        ancestorsDisabledReason: "Topmost recorded ancestor in lineage"
+      };
+      if (!cleanId) return empty;
+
+      var rec = (typeof findRecord === "function") ? findRecord(cleanId) : (nodeDatum && nodeDatum.data ? nodeDatum.data.record : null);
+      if (!rec) return empty;
+
+      var activeRootId = cleanTreeMemberId(window.currentTreeRoot || "ngowi1");
+      var isActiveRoot = (cleanId === activeRootId) || Boolean(nodeDatum && !nodeDatum.parent);
+      var fId = rec.fatherId ? cleanTreeMemberId(rec.fatherId) : "";
+      var mId = rec.motherId ? cleanTreeMemberId(rec.motherId) : "";
+      var fatherRec = (fId && fId !== cleanId && typeof findRecord === "function") ? findRecord(fId) : null;
+      var motherRec = (mId && mId !== cleanId && typeof findRecord === "function") ? findRecord(mId) : null;
+
+      // Build authoritative top-down ancestor chain [topMostAncestor, ..., immediateParent]
+      var ancestors = [];
+      var clanRoot = (typeof findRecord === "function") ? findRecord("ngowi1") : null;
+      if (clanRoot && typeof buildD3HierarchyData === "function") {
+        var clanUnpruned = buildD3HierarchyData(clanRoot, "", { ignoreExclusions: true });
+        var clanPath = clanUnpruned ? findHierarchyPathById(clanUnpruned, cleanId) : null;
+        if (clanPath && clanPath.length > 1) {
+          for (var pIdx = 0; pIdx < clanPath.length - 1; pIdx++) {
+            var pNode = clanPath[pIdx];
+            var pRec = (pNode && pNode.record) || (pNode && pNode.id && typeof findRecord === "function" ? findRecord(cleanTreeMemberId(pNode.id)) : null);
+            if (pRec) ancestors.push(pRec);
+          }
+        }
+      }
+
+      if (ancestors.length === 0) {
+        var visited = new Set([cleanId]);
+        var cursor = rec;
+        var guard = 0;
+        while (cursor && guard++ < 40) {
+          var nextParent = resolvePrimaryParentRecordForTree(cursor);
+          if (!nextParent) break;
+          var nextPid = cleanTreeMemberId(nextParent.id);
+          if (!nextPid || visited.has(nextPid)) break;
+          visited.add(nextPid);
+          ancestors.unshift(nextParent);
+          cursor = nextParent;
+        }
+      }
+
+      var immediateParent = ancestors.length > 0 ? ancestors[ancestors.length - 1] : null;
+      var immediateParentId = immediateParent ? cleanTreeMemberId(immediateParent.id) : "";
+      var topMostAncestor = ancestors.length > 0 ? ancestors[0] : null;
+      var topMostAncestorId = topMostAncestor ? cleanTreeMemberId(topMostAncestor.id) : "";
+
+      var coParent = null;
+      if (immediateParent) {
+        if (fatherRec && cleanTreeMemberId(fatherRec.id) !== immediateParentId) coParent = fatherRec;
+        else if (motherRec && cleanTreeMemberId(motherRec.id) !== immediateParentId) coParent = motherRec;
+        else if (typeof findSpouseRecord === "function") coParent = findSpouseRecord(immediateParent);
+      }
+
+      var parentNames = [];
+      if (fatherRec) parentNames.push(fullName(fatherRec));
+      if (motherRec && (!fatherRec || cleanTreeMemberId(motherRec.id) !== cleanTreeMemberId(fatherRec.id))) {
+        parentNames.push(fullName(motherRec));
+      }
+      if (parentNames.length === 0 && immediateParent) {
+        parentNames.push(fullName(immediateParent));
+        if (coParent && cleanTreeMemberId(coParent.id) !== immediateParentId) {
+          parentNames.push(fullName(coParent));
+        }
+      }
+      var parentsLabel = parentNames.join(" & ");
+
+      // Determine "Add Parents" availability
+      var canAddParents = false;
+      var parentsMode = "";
+      var parentsDisabledReason = "No recorded parents in clan directory";
+      if (immediateParent && immediateParentId) {
+        if (isActiveRoot) {
+          canAddParents = true;
+          parentsMode = "expand-root";
+        } else {
+          var coParentShown = !coParent || Boolean(getEffectiveTreeSpouseRecord(immediateParent, coParent));
+          if (coParent && !coParentShown) {
+            canAddParents = true;
+            parentsMode = "show-coparent";
+          } else {
+            canAddParents = false;
+            parentsDisabledReason = "Immediate parents already shown above this node";
+          }
+        }
+      }
+
+      // Determine "Add Ancestors" availability
+      var canAddAncestors = false;
+      var ancestorsDisabledReason = "Topmost recorded ancestor in lineage";
+      if (ancestors.length > 0 && topMostAncestorId) {
+        var rootAboveCurrent = (activeRootId !== topMostAncestorId);
+        var hasBranchFilter = Boolean(getActiveTreeFilterForType(window.currentTreeType || "clan"));
+        var hasHiddenAncestorBranches = false;
+
+        if (!rootAboveCurrent && !hasBranchFilter) {
+          var excludedSet = getExcludedTreeBranchIdsSet();
+          var checkQueue = [];
+          var seenCheck = new Set();
+          for (var aIdx = 0; aIdx < ancestors.length; aIdx++) {
+            var aId = cleanTreeMemberId(ancestors[aIdx] && ancestors[aIdx].id);
+            if (!aId) continue;
+            if ((window._treeExcludedRootIds && window._treeExcludedRootIds.has(aId)) ||
+                (window._treeHiddenDescendantsParentIds && window._treeHiddenDescendantsParentIds.has(aId)) ||
+                (window._treeHiddenSpouseMemberIds && window._treeHiddenSpouseMemberIds.has(aId))) {
+              hasHiddenAncestorBranches = true;
+              break;
+            }
+            if (!seenCheck.has(aId)) {
+              seenCheck.add(aId);
+              checkQueue.push(aId);
+            }
+          }
+          var qHead = 0;
+          while (!hasHiddenAncestorBranches && qHead < checkQueue.length) {
+            var curAid = checkQueue[qHead++];
+            var kids = (typeof childrenOf === "function") ? childrenOf(curAid) : [];
+            for (var kIdx = 0; kIdx < kids.length; kIdx++) {
+              var kidId = cleanTreeMemberId(kids[kIdx] && kids[kIdx].id);
+              if (!kidId) continue;
+              if (excludedSet.has(kidId) ||
+                  (window._treeExcludedRootIds && window._treeExcludedRootIds.has(kidId)) ||
+                  (kidId !== cleanId && window._treeHiddenDescendantsParentIds && window._treeHiddenDescendantsParentIds.has(kidId))) {
+                hasHiddenAncestorBranches = true;
+                break;
+              }
+              if (kidId !== cleanId && !seenCheck.has(kidId)) {
+                seenCheck.add(kidId);
+                checkQueue.push(kidId);
+              }
+            }
+          }
+        }
+
+        if (rootAboveCurrent || hasBranchFilter || hasHiddenAncestorBranches) {
+          canAddAncestors = true;
+        } else {
+          canAddAncestors = false;
+          ancestorsDisabledReason = "All ancestors & branches above this node are already shown";
+        }
+      }
+
+      return {
+        memberRecord: rec,
+        fatherRecord: fatherRec,
+        motherRecord: motherRec,
+        immediateParent: immediateParent,
+        immediateParentId: immediateParentId,
+        coParent: coParent,
+        ancestors: ancestors,
+        topMostAncestor: topMostAncestor,
+        topMostAncestorId: topMostAncestorId,
+        parentsLabel: parentsLabel,
+        canAddParents: canAddParents,
+        parentsMode: parentsMode,
+        parentsDisabledReason: parentsDisabledReason,
+        canAddAncestors: canAddAncestors,
+        ancestorsDisabledReason: ancestorsDisabledReason
+      };
+    }
+    window.getTreeNodeLineageExpansionInfo = getTreeNodeLineageExpansionInfo;
+
+    function addTreeNodeParents(memberId, memberName, nodeDatum) {
+      var cleanId = cleanTreeMemberId(memberId);
+      if (!cleanId) return;
+      var rec = (typeof findRecord === "function") ? findRecord(cleanId) : null;
+      var label = memberName || (rec ? fullName(rec) : cleanId);
+      var info = getTreeNodeLineageExpansionInfo(cleanId, nodeDatum);
+
+      if (!info.immediateParent || !info.immediateParentId) {
+        if (typeof showToast === "function") {
+          showToast("\"" + label + "\" has no recorded parents in the clan directory.", "info");
+        }
+        return;
+      }
+
+      if (!info.canAddParents) {
+        if (typeof showToast === "function") {
+          showToast("Immediate parents of \"" + label + "\" are already shown in the tree.", "info");
+        }
+        return;
+      }
+
+      pushTreeExclusionSnapshot("Added parents of " + label);
+
+      var parentId = info.immediateParentId;
+      window._treeExcludedRootIds.delete(parentId);
+      window._treeExcludedRootIds.delete(cleanId);
+      window._treeHiddenDescendantsParentIds.delete(parentId);
+
+      // Ensure both immediate parents (primary + co-parent spouse) are visible
+      if (info.coParent) {
+        window._treeHiddenSpouseMemberIds.delete(parentId);
+        if (!showSpouseRecords) {
+          window._treeShownSpouseMemberIds.add(parentId);
+        }
+      }
+
+      if (info.parentsMode === "expand-root") {
+        // Add immediate parents ONLY: hide all other children (siblings of target) under the new parent root
+        var parentKids = (typeof childrenOf === "function") ? (childrenOf(parentId) || []) : [];
+        for (var i = 0; i < parentKids.length; i++) {
+          var kidId = cleanTreeMemberId(parentKids[i] && parentKids[i].id);
+          if (kidId && kidId !== cleanId) {
+            window._treeExcludedRootIds.add(kidId);
+          }
+        }
+        window.currentTreeType = "custom";
+        window.currentTreeRoot = parentId;
+      }
+
+      refreshTreeAfterExclusionChange();
+      if (typeof showToast === "function") {
+        var addedLbl = info.parentsLabel || fullName(info.immediateParent);
+        showToast("Added immediate parent" + (info.coParent ? "s" : "") + " (" + addedLbl + ") above \"" + label + "\".", "success");
+      }
+    }
+    window.addTreeNodeParents = addTreeNodeParents;
+
+    function addTreeNodeAncestors(memberId, memberName, nodeDatum) {
+      var cleanId = cleanTreeMemberId(memberId);
+      if (!cleanId) return;
+      var rec = (typeof findRecord === "function") ? findRecord(cleanId) : null;
+      var label = memberName || (rec ? fullName(rec) : cleanId);
+      var info = getTreeNodeLineageExpansionInfo(cleanId, nodeDatum);
+
+      if (!info.ancestors || info.ancestors.length === 0 || !info.topMostAncestorId) {
+        if (typeof showToast === "function") {
+          showToast("\"" + label + "\" is already the topmost recorded ancestor in this lineage.", "info");
+        }
+        return;
+      }
+
+      if (!info.canAddAncestors) {
+        if (typeof showToast === "function") {
+          showToast("All ancestors and branches above \"" + label + "\" are already shown in the tree.", "info");
+        }
+        return;
+      }
+
+      pushTreeExclusionSnapshot("Added ancestors & branches of " + label);
+
+      // Un-hide every ancestor above this node AND every branch stemming from those ancestors
+      // (without overriding any deliberate hide strictly below the clicked member)
+      var unhideQueue = [];
+      var seen = new Set();
+      window._treeExcludedRootIds.delete(cleanId);
+
+      for (var i = 0; i < info.ancestors.length; i++) {
+        var aId = cleanTreeMemberId(info.ancestors[i] && info.ancestors[i].id);
+        if (!aId) continue;
+        window._treeExcludedRootIds.delete(aId);
+        window._treeHiddenDescendantsParentIds.delete(aId);
+        window._treeHiddenSpouseMemberIds.delete(aId);
+        if (!seen.has(aId)) {
+          seen.add(aId);
+          unhideQueue.push(aId);
+        }
+      }
+
+      var head = 0;
+      while (head < unhideQueue.length) {
+        var curId = unhideQueue[head++];
+        var kids = (typeof childrenOf === "function") ? (childrenOf(curId) || []) : [];
+        for (var k = 0; k < kids.length; k++) {
+          var kidId = cleanTreeMemberId(kids[k] && kids[k].id);
+          if (!kidId) continue;
+          window._treeExcludedRootIds.delete(kidId);
+          if (kidId !== cleanId) {
+            window._treeHiddenDescendantsParentIds.delete(kidId);
+            window._treeHiddenSpouseMemberIds.delete(kidId);
+            if (!seen.has(kidId)) {
+              seen.add(kidId);
+              unhideQueue.push(kidId);
+            }
+          }
+        }
+      }
+
+      window._treeFocusedLineageTargetId = null;
+      if (info.topMostAncestorId === "ngowi1") {
+        window.currentTreeType = "clan";
+        window.currentTreeRoot = "ngowi1";
+      } else {
+        window.currentTreeType = "custom";
+        window.currentTreeRoot = info.topMostAncestorId;
+      }
+
+      refreshTreeAfterExclusionChange();
+      if (typeof showToast === "function") {
+        var topName = info.topMostAncestor ? fullName(info.topMostAncestor) : info.topMostAncestorId;
+        var ancCount = info.ancestors.length;
+        showToast("Added all " + ancCount + " ancestor" + (ancCount === 1 ? "" : "s") + " (up to \"" + topName + "\") and their branches to the tree.", "success");
+      }
+    }
+    window.addTreeNodeAncestors = addTreeNodeAncestors;
+
     function restoreAllExcludedTreeRoots() {
       var total = getTreeCustomizationsCount();
       if (total === 0) {
@@ -23931,6 +24350,32 @@ updateInviteLink();
             onClick: function() { addTreeNodeSiblings(memberId, memberName, nodeDatum); }
           });
         }
+
+        // Add Parents (immediate parents only) & Add Ancestors (all ancestors above & their branches)
+        var lineageExpInfo = getTreeNodeLineageExpansionInfo(memberId, nodeDatum);
+        addItem({
+          icon: "👨‍👩‍👦",
+          label: "Add Parents",
+          sub: lineageExpInfo.canAddParents
+            ? (lineageExpInfo.parentsMode === "show-coparent"
+                ? ("Show co-parent (" + fullName(lineageExpInfo.coParent) + ") on parent node")
+                : ("Add immediate parents only (" + (lineageExpInfo.parentsLabel || fullName(lineageExpInfo.immediateParent)) + ")"))
+            : lineageExpInfo.parentsDisabledReason,
+          variant: lineageExpInfo.canAddParents ? "ctx-focus" : "",
+          disabled: !lineageExpInfo.canAddParents,
+          onClick: function() { addTreeNodeParents(memberId, memberName, nodeDatum); }
+        });
+
+        addItem({
+          icon: "🏛️",
+          label: "Add Ancestors",
+          sub: lineageExpInfo.canAddAncestors
+            ? ("Add all " + lineageExpInfo.ancestors.length + " ancestor" + (lineageExpInfo.ancestors.length === 1 ? "" : "s") + " up to " + fullName(lineageExpInfo.topMostAncestor) + " & their branches")
+            : lineageExpInfo.ancestorsDisabledReason,
+          variant: lineageExpInfo.canAddAncestors ? "ctx-focus" : "",
+          disabled: !lineageExpInfo.canAddAncestors,
+          onClick: function() { addTreeNodeAncestors(memberId, memberName, nodeDatum); }
+        });
 
         if (!isActiveRoot) {
           addDivider();
@@ -27628,15 +28073,30 @@ updateInviteLink();
       window._treeD3Zoom = zoom;
       window.d3TreeSvgInstance = { svg: svg, zoom: zoom, g: g };
 
-      var maxDepth = d3.max(d3Root.descendants(), function(d) { return d.depth; }) || 4;
-      var radius = Math.max(320, (maxDepth + 0.6) * 160);
+      function getRadialSpouse(d) {
+        if (!d || !d.data) return null;
+        var rec = d.data.record || {};
+        return (typeof getEffectiveTreeSpouseRecord === "function")
+          ? getEffectiveTreeSpouseRecord(rec, d.data.spouse)
+          : ((showSpouseRecords && typeof findSpouseRecord === "function")
+            ? (d.data.spouse || findSpouseRecord(rec))
+            : (showSpouseRecords ? d.data.spouse : null));
+      }
+
+      var allDescendants = d3Root.descendants();
+      var maxDepth = d3.max(allDescendants, function(d) { return d.depth; }) || 4;
+      var hasAnyRadialSpouse = allDescendants.some(function(d) { return Boolean(getRadialSpouse(d)); });
+      var ringStep = hasAnyRadialSpouse ? 195 : 165;
+      var radius = Math.max(360, (maxDepth + 0.45) * ringStep);
       var treeLayout = d3.tree().size([2 * Math.PI, radius]).separation(function(a, b) {
-        return (a.parent === b.parent ? 1 : 2) / a.depth;
+        var base = (a.parent === b.parent ? 1.0 : 1.9);
+        if (getRadialSpouse(a) || getRadialSpouse(b)) base += 0.65;
+        return base / Math.max(1, a.depth);
       });
 
-      // Concentric Rings
+      // Concentric Rings aligned to generation depths
       for (var rIdx = 1; rIdx <= maxDepth + 1; rIdx++) {
-        var ringR = rIdx * 160;
+        var ringR = (maxDepth > 0 && rIdx <= maxDepth) ? ((rIdx / maxDepth) * radius) : (rIdx * ringStep);
         gRings.append("circle")
           .attr("r", ringR)
           .attr("fill", "none")
@@ -27686,16 +28146,33 @@ updateInviteLink();
         var node = gNode.selectAll(".d3-node-group")
           .data(nodes, function(d) { return d.data.id; });
 
+        function getRadialAngleDeg(d) {
+          var deg = (d && isFinite(d.x) ? (d.x * 180 / Math.PI - 90) : 0);
+          while (deg > 180) deg -= 360;
+          while (deg <= -180) deg += 360;
+          return deg;
+        }
+
         var nodeEnter = node.enter().append("g")
-          .attr("class", function(d) { return "d3-node-group branch-" + (d.data.branch || "heritage"); })
+          .attr("class", function(d) {
+            return "d3-node-group branch-" + (d.data.branch || "heritage") + (getRadialSpouse(d) ? " has-radial-spouse" : "");
+          })
           .attr("id", function(d) { return "node_rad_" + d.data.id; })
           .attr("transform", function(d) {
-            return "rotate(" + (d.x * 180 / Math.PI - 90) + ") translate(" + d.y + ",0)";
+            return "rotate(" + getRadialAngleDeg(d) + ") translate(" + d.y + ",0)";
           })
           .on("click", function(event, d) {
             if (event.target && event.target.closest && event.target.closest(".d3-node-toggle-btn")) {
               toggleNode(d);
               return;
+            }
+            if (event.target && event.target.closest && event.target.closest(".couple-spouse-card")) {
+              var spClick = getRadialSpouse(d);
+              if (spClick) {
+                if (typeof openMemberDetailModal === "function") openMemberDetailModal(spClick.id);
+                else openProfile(spClick);
+                return;
+              }
             }
             if (typeof openMemberDetailModal === "function") openMemberDetailModal(d.data.id);
             else openProfile(d.data.record);
@@ -27706,49 +28183,161 @@ updateInviteLink();
           var b = d.data.branch;
           var strokeC = getTreeBranchColor(b);
           var bgC = getTreeBranchBg(b);
+          var angleDeg = getRadialAngleDeg(d);
           var isLeftHalf = d.x >= Math.PI;
+          var rec = d.data.record || {};
+          var sp = getRadialSpouse(d);
 
-          // Round Picture Holder
-          renderNodeRoundAvatar(defs, el, d, 0, 0, 18, strokeC, bgC, "clip_rad_");
+          if (sp) {
+            var memY = isLeftHalf ? 21 : -21;
+            var spY = -memY;
+            var spouseBranch = (typeof getMemberBranchKey === "function") ? getMemberBranchKey(sp) : b;
+            var spBgC = getTreeBranchBg(spouseBranch);
+            var spFullName = ((typeof fullName === "function") ? fullName(sp) : "") || sp.firstName || "Spouse";
+            var spLifeLbl = (typeof lifespanText === "function")
+              ? lifespanText(sp)
+              : formatLifespanForNode(sp, Boolean(sp.isDeceased || sp.status === "deceased"));
 
-          // Text Group (Never cut names! All three names in full)
-          var textG = el.append("g")
-            .attr("transform", isLeftHalf ? "rotate(180) translate(-26, 0)" : "translate(26, 0)");
+            // Golden marriage line connecting primary member & spouse tangentially along the ring
+            el.append("line")
+              .attr("class", "couple-connector-rings")
+              .attr("x1", 0)
+              .attr("y1", -21)
+              .attr("x2", 0)
+              .attr("y2", 21)
+              .attr("stroke", "#e9bf52")
+              .attr("stroke-width", "2.5px");
 
-          textG.append("text")
-            .attr("dy", "-4px")
-            .attr("text-anchor", isLeftHalf ? "end" : "start")
-            .attr("font-size", function() {
-              var len = (d.data.name || "").length;
-              return len > 26 ? "10px" : "11px";
-            })
-            .attr("font-weight", "900")
-            .attr("fill", "#0f3827")
-            .text(function() {
-              var n = d.data.name || "";
-              var rec = d.data.record || {};
-              var sp = (typeof getEffectiveTreeSpouseRecord === "function") ? getEffectiveTreeSpouseRecord(rec, d.data.spouse) : ((showSpouseRecords && typeof findSpouseRecord === "function") ? (d.data.spouse || findSpouseRecord(rec)) : (showSpouseRecords ? d.data.spouse : null));
-              if (sp) {
-                var spName = sp.firstName || fullName(sp);
-                return n + " & " + spName;
-              }
-              return n;
-            });
+            // 1. Primary Member Upright Avatar
+            var memPosG = el.append("g")
+              .attr("class", "couple-member-card radial-couple-member-pos")
+              .attr("transform", "translate(0," + memY + ")")
+              .style("cursor", "pointer");
 
-          // Generation and Lifespan Dates directly under name
-          textG.append("text")
-            .attr("dy", "10px")
-            .attr("text-anchor", isLeftHalf ? "end" : "start")
-            .attr("font-size", "8.5px")
-            .attr("font-weight", "700")
-            .attr("fill", strokeC)
-            .text("Gen " + d.data.generation + " • " + formatLifespanForNode(d.data.record, d.data.isDeceased));
+            var memAvatarG = memPosG.append("g")
+              .attr("class", "radial-avatar-upright")
+              .attr("transform", "rotate(" + (-angleDeg) + ")");
+            renderNodeRoundAvatar(defs, memAvatarG, d, 0, 0, 16.5, strokeC, bgC, "clip_rad_m_");
 
-          // Collapsible Toggle Pill Button
+            // 2. Spouse Upright Avatar (golden rim, clickable to open spouse profile)
+            var spPosG = el.append("g")
+              .attr("class", "couple-spouse-card radial-couple-spouse-pos")
+              .attr("transform", "translate(0," + spY + ")")
+              .style("cursor", "pointer");
+
+            var spAvatarG = spPosG.append("g")
+              .attr("class", "radial-avatar-upright")
+              .attr("transform", "rotate(" + (-angleDeg) + ")");
+            renderNodeRoundAvatar(defs, spAvatarG, { data: { id: sp.id, record: sp } }, 0, 0, 16.5, "#e9bf52", spBgC, "clip_rad_sp_");
+
+            // 3. Center Marriage Rings Badge (counter-rotated upright)
+            var ringHubG = el.append("g").attr("class", "couple-connector-rings");
+            ringHubG.append("circle")
+              .attr("cx", 0)
+              .attr("cy", 0)
+              .attr("r", 8.5)
+              .attr("fill", "#ffffff")
+              .attr("stroke", "#e9bf52")
+              .attr("stroke-width", "1.8px");
+            ringHubG.append("text")
+              .attr("class", "radial-ring-icon")
+              .attr("transform", "rotate(" + (-angleDeg) + ")")
+              .attr("text-anchor", "middle")
+              .attr("dy", "0.35em")
+              .attr("font-size", "8.5px")
+              .text("💍");
+
+            // 4. Couple Text Group (aligned 1-to-1 beside Primary & Spouse avatars on all 360deg)
+            var textG = el.append("g")
+              .attr("class", "radial-node-text-group")
+              .attr("transform", isLeftHalf ? "rotate(180) translate(-24, 0)" : "translate(24, 0)");
+
+            var memTextG = textG.append("g")
+              .attr("class", "couple-member-card")
+              .style("cursor", "pointer");
+
+            memTextG.append("text")
+              .attr("class", "radial-node-label")
+              .attr("y", -23)
+              .attr("text-anchor", isLeftHalf ? "end" : "start")
+              .attr("font-size", function() {
+                var len = (d.data.name || "").length;
+                return len > 26 ? "9.5px" : "10.5px";
+              })
+              .attr("font-weight", "900")
+              .attr("fill", "#0f3827")
+              .text(d.data.name || "");
+
+            memTextG.append("text")
+              .attr("class", "radial-node-label")
+              .attr("y", -11)
+              .attr("text-anchor", isLeftHalf ? "end" : "start")
+              .attr("font-size", "8px")
+              .attr("font-weight", "700")
+              .attr("fill", strokeC)
+              .text("Gen " + d.data.generation + " • " + formatLifespanForNode(rec, d.data.isDeceased));
+
+            var spTextG = textG.append("g")
+              .attr("class", "couple-spouse-card")
+              .style("cursor", "pointer");
+
+            spTextG.append("text")
+              .attr("class", "radial-node-label")
+              .attr("y", 18)
+              .attr("text-anchor", isLeftHalf ? "end" : "start")
+              .attr("font-size", spFullName.length > 26 ? "9.5px" : "10.5px")
+              .attr("font-weight", "900")
+              .attr("fill", "#103d2b")
+              .text(spFullName);
+
+            spTextG.append("text")
+              .attr("class", "radial-node-label")
+              .attr("y", 30)
+              .attr("text-anchor", isLeftHalf ? "end" : "start")
+              .attr("font-size", "8px")
+              .attr("font-weight", "800")
+              .attr("fill", "#854d0e")
+              .text("💍 SPOUSE • " + spLifeLbl);
+          } else {
+            // Single Member Round Picture Holder (counter-rotated so every portrait stays strictly upright at 0deg)
+            var avatarG = el.append("g")
+              .attr("class", "radial-avatar-upright")
+              .attr("transform", "rotate(" + (-angleDeg) + ")");
+            renderNodeRoundAvatar(defs, avatarG, d, 0, 0, 18, strokeC, bgC, "clip_rad_");
+
+            // Text Group (Never cut names! All three names in full)
+            var textG = el.append("g")
+              .attr("class", "radial-node-text-group")
+              .attr("transform", isLeftHalf ? "rotate(180) translate(-26, 0)" : "translate(26, 0)");
+
+            textG.append("text")
+              .attr("class", "radial-node-label")
+              .attr("dy", "-4px")
+              .attr("text-anchor", isLeftHalf ? "end" : "start")
+              .attr("font-size", function() {
+                var len = (d.data.name || "").length;
+                return len > 26 ? "10px" : "11px";
+              })
+              .attr("font-weight", "900")
+              .attr("fill", "#0f3827")
+              .text(d.data.name || "");
+
+            // Generation and Lifespan Dates directly under name
+            textG.append("text")
+              .attr("class", "radial-node-label")
+              .attr("dy", "10px")
+              .attr("text-anchor", isLeftHalf ? "end" : "start")
+              .attr("font-size", "8.5px")
+              .attr("font-weight", "700")
+              .attr("fill", strokeC)
+              .text("Gen " + d.data.generation + " • " + formatLifespanForNode(rec, d.data.isDeceased));
+          }
+
+          // Collapsible Toggle Pill Button (positioned clear of both portraits & labels)
           if (d.children || d._children || d.data.childrenCount > 0) {
             var toggleG = el.append("g")
               .attr("class", "d3-node-toggle-btn")
-              .attr("transform", "translate(0, 19)")
+              .attr("transform", sp ? "translate(-18, 0)" : "translate(0, 19)")
               .style("cursor", "pointer");
 
             toggleG.append("circle")
@@ -27758,6 +28347,8 @@ updateInviteLink();
               .attr("stroke-width", 1.5);
 
             toggleG.append("text")
+              .attr("class", "radial-toggle-symbol")
+              .attr("transform", "rotate(" + (-angleDeg) + ")")
               .attr("text-anchor", "middle")
               .attr("dy", "0.35em")
               .attr("font-size", "8px")
@@ -27767,11 +28358,43 @@ updateInviteLink();
           }
         });
 
-        var nodeUpdate = duration > 0 ? node.merge(nodeEnter).transition().duration(duration) : node.merge(nodeEnter);
+        var nodeMerged = node.merge(nodeEnter);
+        var nodeUpdate = duration > 0 ? nodeMerged.transition().duration(duration) : nodeMerged;
         nodeUpdate
           .attr("transform", function(d) {
-            return "rotate(" + (d.x * 180 / Math.PI - 90) + ") translate(" + d.y + ",0)";
+            return "rotate(" + getRadialAngleDeg(d) + ") translate(" + d.y + ",0)";
           });
+
+        nodeMerged.each(function(d) {
+          var gEl = d3.select(this);
+          var angleDeg = getRadialAngleDeg(d);
+          var isLeftHalf = d.x >= Math.PI;
+          var anchor = isLeftHalf ? "end" : "start";
+          var hasSp = gEl.classed("has-radial-spouse");
+          var textOffset = hasSp ? 24 : 26;
+
+          var uprightSel = gEl.selectAll(".radial-avatar-upright, .radial-toggle-symbol, .radial-ring-icon");
+          if (duration > 0) {
+            uprightSel.transition().duration(duration)
+              .attr("transform", "rotate(" + (-angleDeg) + ")");
+          } else {
+            uprightSel.attr("transform", "rotate(" + (-angleDeg) + ")");
+          }
+
+          if (hasSp) {
+            var memY = isLeftHalf ? 21 : -21;
+            var spY = -memY;
+            gEl.select(".radial-couple-member-pos").attr("transform", "translate(0," + memY + ")");
+            gEl.select(".radial-couple-spouse-pos").attr("transform", "translate(0," + spY + ")");
+          }
+
+          gEl.select(".radial-node-text-group")
+            .attr("transform", isLeftHalf
+              ? ("rotate(180) translate(-" + textOffset + ", 0)")
+              : ("translate(" + textOffset + ", 0)"));
+
+          gEl.selectAll(".radial-node-label").attr("text-anchor", anchor);
+        });
 
         nodeUpdate.select(".d3-node-toggle-btn text")
           .text(function(d) { return d._children ? "+" : (d.children ? "−" : ""); });
@@ -32623,7 +33246,7 @@ updateInviteLink();
           return;
         }
         var sc = document.createElement("script");
-        sc.src = "./clanHeritageSuite.js?v=20261205e";
+        sc.src = "./clanHeritageSuite.js?v=20261212a";
         sc.setAttribute("data-chs-loader", "1");
         sc.onload = function() {
           if (typeof window[fnName] === "function") {
@@ -33139,7 +33762,11 @@ setVal("deathAge", ageAtDeath(draft));
 
       document.querySelectorAll("#profileModal input:not(#recordId):not(#siblingIds), #profileModal select, #profileModal textarea").forEach(function(field) { field.disabled = readOnly; });
       var submitBtn = document.querySelector('#profileModal button[type="submit"]');
-      if (submitBtn) submitBtn.style.display = readOnly ? "none" : "inline-block";
+      if (submitBtn) {
+        submitBtn.style.display = readOnly ? "none" : "inline-block";
+        submitBtn.disabled = !!readOnly;
+        submitBtn.textContent = "Save Profile";
+      }
       if (photoFileInput) photoFileInput.style.display = readOnly ? "none" : "";
 
       // Initialize dedicated multi-select Sibling Relationships section
@@ -33707,10 +34334,17 @@ setVal("deathAge", ageAtDeath(draft));
       }
 
       var submitBtn = document.querySelector('#profileModal button[type="submit"]');
-      var originalSubmitText = submitBtn ? submitBtn.textContent : "";
       if (submitBtn) {
         submitBtn.disabled = true;
         submitBtn.textContent = "Saving to Databases...";
+      }
+
+      function resetProfileSubmitBtn() {
+        var btn = submitBtn || document.querySelector('#profileModal button[type="submit"]');
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = "Save Profile";
+        }
       }
 
       window._profileSaveInFlight = (window._profileSaveInFlight || 0) + 1;
@@ -33904,6 +34538,7 @@ setVal("deathAge", ageAtDeath(draft));
         if (typeof rebuildRecordIndexes === "function") rebuildRecordIndexes();
         saveRecords(true);
         closeModal("profileModal");
+        resetProfileSubmitBtn();
         if (typeof refreshActiveClanViews === "function") {
           refreshActiveClanViews(true);
         } else {
@@ -33977,11 +34612,19 @@ setVal("deathAge", ageAtDeath(draft));
                   ? getBackendApiUrl("/api/members/" + encodeURIComponent(record.id))
                   : getBackendApiUrl("/api/members");
 
-                var response = await fetch(endpointUrl, {
-                  method: editingExisting ? "PUT" : "POST",
-                  headers: postHeaders,
-                  body: JSON.stringify(record)
-                });
+                var saveCtrl = (typeof AbortController !== "undefined") ? new AbortController() : null;
+                var saveTimer = saveCtrl ? setTimeout(function() { try { saveCtrl.abort(); } catch(_) {} }, 20000) : null;
+                var response;
+                try {
+                  response = await fetch(endpointUrl, {
+                    method: editingExisting ? "PUT" : "POST",
+                    headers: postHeaders,
+                    body: JSON.stringify(record),
+                    signal: saveCtrl ? saveCtrl.signal : undefined
+                  });
+                } finally {
+                  if (saveTimer) clearTimeout(saveTimer);
+                }
 
                 var result = await safeParseJson(response);
                 if (response.ok && result && result.success !== false) {
@@ -34096,12 +34739,14 @@ setVal("deathAge", ageAtDeath(draft));
             showToast("⚠️ " + actionLabel + " locally, but cloud persistence failed: " + (syncErrors[0] || "check connection or sign in"), "error");
           }
         }
+      } catch (saveErr) {
+        console.error("[saveProfile] Unexpected error while saving profile:", saveErr);
+        if (typeof showToast === "function") {
+          showToast("⚠️ Could not complete saving profile: " + ((saveErr && saveErr.message) || "please try again"), "error");
+        }
       } finally {
         window._profileSaveInFlight = Math.max(0, (window._profileSaveInFlight || 1) - 1);
-        if (submitBtn) {
-          submitBtn.disabled = false;
-          submitBtn.textContent = originalSubmitText || "Save Profile";
-        }
+        resetProfileSubmitBtn();
       }
     }
 
@@ -47782,7 +48427,7 @@ document.getElementById("printModal").classList.add("open");
   </nav>
   <script defer src="./branchStructure.js"></script>
   <script defer src="./appEnhancements.js"></script>
-  <script defer src="./clanUxSuite.js?v=20261205d"></script>
-  <script defer src="./clanHeritageSuite.js?v=20261205e"></script>
+  <script defer src="./clanUxSuite.js?v=20261212a"></script>
+  <script defer src="./clanHeritageSuite.js?v=20261212a"></script>
 </body>
 </html>
