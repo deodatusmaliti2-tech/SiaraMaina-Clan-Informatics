@@ -5,7 +5,7 @@ import net from "net";
 import path from "path";
 import fs from "fs";
 import { execSync } from "child_process";
-import { dbEngine, ClanMemberRecord, firebaseAppletConfig, markDeletionConfirmedOnSheet, getDeletedRegistry } from "./db";
+import { dbEngine, ClanMemberRecord, firebaseAppletConfig, markDeletionConfirmedOnSheet, getDeletedRegistry, computeBranchesDataHash } from "./db";
 import { runWithFirebaseToken, getRequestFirebaseIdToken } from "./firestoreRest";
 import { syncManager, sanitizeMemberForViewer } from "./sync";
 import {
@@ -279,15 +279,17 @@ apiRouter.get(["/db/handshake", "/db/pulse"], async (req: Request, res: Response
       }
     }
     if (isSheetsEnabled()) {
-      await ensureFreshSheetSync(isAuthoritativeSheetReady() ? 5500 : 8500, 5000);
+      await ensureFreshSheetSync(isAuthoritativeSheetReady() ? 5500 : 8500, 1500);
     }
-    const [caller, activeMembers] = await Promise.all([
+    const [caller, activeMembers, activeBranches] = await Promise.all([
       authenticateRequest(req).catch(() => null),
       dbEngine.getMembers(false),
+      dbEngine.getBranches().catch(() => []),
     ]);
     scheduleAutoFirestoreReconcile(caller);
     const isStaff = isPrivilegedStaffUser(caller);
     const dataHash = computeMembersDataHash(activeMembers, isStaff);
+    const branchesHash = computeBranchesDataHash(activeBranches);
     const syncMode = getPublicSyncMode();
     const authoritativeSheetSync = isSheetsEnabled() && isAuthoritativeSheetReady();
 
@@ -300,6 +302,8 @@ apiRouter.get(["/db/handshake", "/db/pulse"], async (req: Request, res: Response
         count: activeMembers.length,
         dataHash,
         version: dataHash,
+        branchesCount: activeBranches.length,
+        branchesHash,
         syncMode,
         authoritativeSheetSync,
         handshakeTime: new Date().toISOString(),
@@ -316,6 +320,8 @@ apiRouter.get(["/db/handshake", "/db/pulse"], async (req: Request, res: Response
       count: activeMembers.length,
       dataHash,
       version: dataHash,
+      branchesCount: activeBranches.length,
+      branchesHash,
       syncMode,
       authoritativeSheetSync,
       recycleBinCount: stats.recycleBinCount,
@@ -710,15 +716,19 @@ apiRouter.get(["/members", "/db/records", "/db/members"], async (req: Request, r
       if (canViewPrivateFields) {
         await serverSyncSheetToApp({ force: true });
       } else {
-        await ensureFreshSheetSync(9000, 1000);
+        await ensureFreshSheetSync(11000, 1000);
       }
     } else if (!skipSheetPoll && isSheetsEnabled()) {
-      await ensureFreshSheetSync(isAuthoritativeSheetReady() ? 6500 : 9000, 4000);
+      await ensureFreshSheetSync(isAuthoritativeSheetReady() ? 6500 : 12000, 1500);
     }
-    const rawRecords = await dbEngine.getMembers(false);
+    const [rawRecords, activeBranches] = await Promise.all([
+      dbEngine.getMembers(false),
+      dbEngine.getBranches().catch(() => []),
+    ]);
     scheduleAutoFirestoreReconcile(caller);
     const dataHash = computeMembersDataHash(rawRecords, canViewPrivateFields);
-    const etag = `"${canViewPrivateFields ? "staff" : "viewer"}-${dataHash}"`;
+    const branchesHash = computeBranchesDataHash(activeBranches);
+    const etag = `"${canViewPrivateFields ? "staff" : "viewer"}-${dataHash}-${branchesHash}"`;
     const syncMode = getPublicSyncMode();
     const authoritativeSheetSync = isSheetsEnabled() && isAuthoritativeSheetReady();
 
@@ -737,6 +747,7 @@ apiRouter.get(["/members", "/db/records", "/db/members"], async (req: Request, r
     res.setHeader("Cache-Control", "no-cache");
     res.setHeader("ETag", etag);
     res.setHeader("X-Data-Hash", dataHash);
+    res.setHeader("X-Branches-Hash", branchesHash);
     res.setHeader("X-Record-Count", String(rawRecords.length));
 
     if (req.headers["if-none-match"] === etag && req.query.fresh !== "1") {
@@ -751,6 +762,9 @@ apiRouter.get(["/members", "/db/records", "/db/members"], async (req: Request, r
       success: true,
       count: records.length,
       dataHash,
+      branchesHash,
+      branchesCount: activeBranches.length,
+      branches: activeBranches,
       syncMode,
       authoritativeSheetSync,
       deletedIds: recentDeletedIds,
@@ -760,6 +774,121 @@ apiRouter.get(["/members", "/db/records", "/db/members"], async (req: Request, r
       records: records,
       timestamp: new Date().toISOString(),
     });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// Genealogy Branch Structure API (Ensures all remote browsers stay synced even when Firestore is paused or quota-limited)
+apiRouter.get("/branches", async (req: Request, res: Response) => {
+  try {
+    markRemoteClientActivity();
+    await authenticateRequest(req).catch(() => null);
+    const branches = await dbEngine.getBranches();
+    const branchesHash = computeBranchesDataHash(branches);
+    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+    res.setHeader("X-Branches-Hash", branchesHash);
+    res.json({
+      success: true,
+      count: branches.length,
+      branchesHash,
+      branches,
+      timestamp: new Date().toISOString(),
+    });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// Authenticated mirror endpoint: when any signed-in browser loads custom branches from Cloud Firestore,
+// it mirrors them to the backend store so remote browsers & guests see accurate custom houses even if Firestore hits quota.
+apiRouter.post("/branches/sync", requireAuth, async (req: Request, res: Response) => {
+  try {
+    const incoming = Array.isArray(req.body?.branches) ? req.body.branches : [];
+    const result = await dbEngine.syncBranchesFromClient(incoming);
+    if (result.changed) {
+      syncManager.broadcast("branches_changed", {
+        action: "BRANCHES_SYNCED",
+        branchesHash: result.branchesHash,
+        branches: result.branches,
+        timestamp: new Date().toISOString(),
+      });
+    }
+    res.json({
+      success: true,
+      changed: result.changed,
+      count: result.branches.length,
+      branchesHash: result.branchesHash,
+      branches: result.branches,
+    });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+apiRouter.post(["/branches", "/branches/:id"], requireAdmin, async (req: Request, res: Response) => {
+  try {
+    const caller = (req as any).user || {};
+    const payload = { ...(req.body || {}) };
+    if (req.params.id && !payload.id) payload.id = req.params.id;
+    const saved = await dbEngine.saveBranch(payload, caller.email || "admin", caller.uid || "");
+    if (!saved) {
+      return res.status(400).json({ success: false, error: "Invalid genealogy branch payload." });
+    }
+    const branches = await dbEngine.getBranches();
+    const branchesHash = computeBranchesDataHash(branches);
+    syncManager.broadcast("branches_changed", {
+      action: "BRANCH_SAVED",
+      branchId: saved.id,
+      branchesHash,
+      branches,
+      timestamp: new Date().toISOString(),
+    });
+    res.json({ success: true, branch: saved, branches, branchesHash });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+apiRouter.put("/branches/:id", requireAdmin, async (req: Request, res: Response) => {
+  try {
+    const caller = (req as any).user || {};
+    const payload = { ...(req.body || {}), id: req.params.id };
+    const saved = await dbEngine.saveBranch(payload, caller.email || "admin", caller.uid || "");
+    if (!saved) {
+      return res.status(400).json({ success: false, error: "Invalid genealogy branch payload." });
+    }
+    const branches = await dbEngine.getBranches();
+    const branchesHash = computeBranchesDataHash(branches);
+    syncManager.broadcast("branches_changed", {
+      action: "BRANCH_SAVED",
+      branchId: saved.id,
+      branchesHash,
+      branches,
+      timestamp: new Date().toISOString(),
+    });
+    res.json({ success: true, branch: saved, branches, branchesHash });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+apiRouter.delete("/branches/:id", requireAdmin, async (req: Request, res: Response) => {
+  try {
+    const caller = (req as any).user || {};
+    const result = await dbEngine.deleteBranch(req.params.id, caller.email || "admin");
+    if (!result.deleted) {
+      return res.status(400).json({ success: false, error: "Branch could not be deleted (core branch or not found)." });
+    }
+    const branchesHash = computeBranchesDataHash(result.branches);
+    syncManager.broadcast("branches_changed", {
+      action: "BRANCH_DELETED",
+      branchId: req.params.id,
+      branchesHash,
+      branches: result.branches,
+      timestamp: new Date().toISOString(),
+    });
+    res.json({ success: true, branches: result.branches, branchesHash });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
   }
@@ -3590,6 +3719,19 @@ apiRouter.all("/sheets/webhook", (req: Request, res: Response, next: NextFunctio
         timestamp: new Date().toISOString()
       });
       return res.json({ success: true, message: `Webhook processed ${result.members.length} members`, result });
+    }
+
+    // Lightweight change ping (e.g. from Apps Script installable onEdit/onChange trigger): immediately pull adds, edits, AND deletions
+    if (isSheetsEnabled()) {
+      resetSheetSyncSignature();
+      const syncResult = await serverSyncSheetToApp({ force: true });
+      const activeNow = await dbEngine.getMembers(false);
+      return res.json({
+        success: true,
+        message: "Instant Google Sheets sync completed via webhook",
+        count: activeNow.length,
+        syncResult,
+      });
     }
 
     res.json({ success: true, message: "Webhook received" });

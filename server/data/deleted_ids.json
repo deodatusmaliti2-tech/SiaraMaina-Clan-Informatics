@@ -216,12 +216,26 @@
     "sheetConfirmedDeletedAt": "2026-12-04T06:57:43.444Z"
   },
   {
-    "id": "member-1787937457121",
-    "firstName": "Vincent",
-    "lastName": "Maliti",
-    "nameKey": "vincent_maliti",
-    "deletedAt": "2026-12-14T10:44:03.190Z",
+    "id": "rec-1797333237672-3pdzq",
+    "firstName": "BULLING",
+    "deletedAt": "2026-12-15T11:28:45.196Z",
     "deletedBy": "google_sheets_sync",
-    "sheetConfirmedDeletedAt": "2026-12-14T10:44:03.211Z"
+    "sheetConfirmedDeletedAt": "2026-12-15T11:28:45.216Z"
+  },
+  {
+    "id": "rec-1797335126186-7aagg",
+    "clanMemberNumber": "CLAN-000187",
+    "firstName": "MVUA",
+    "deletedAt": "2026-12-15T11:45:38.430Z",
+    "deletedBy": "google_sheets_sync",
+    "sheetConfirmedDeletedAt": "2026-12-15T11:45:38.462Z"
+  },
+  {
+    "id": "rec-1797335098666-3e1mw",
+    "clanMemberNumber": "CLAN-000186",
+    "firstName": "RUVU",
+    "deletedAt": "2026-12-15T11:45:38.448Z",
+    "deletedBy": "google_sheets_sync",
+    "sheetConfirmedDeletedAt": "2026-12-15T11:45:38.462Z"
   }
 ]

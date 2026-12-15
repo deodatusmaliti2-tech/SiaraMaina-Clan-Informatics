@@ -71,13 +71,12 @@ export function handleServerFirestoreError(err: any, context: string) {
   const msg = String(err.message || err || "").toLowerCase();
   const code = String(err.code || "").toLowerCase();
   if (
+    code === "8" ||
     code.includes("resource-exhausted") ||
-    code.includes("8") ||
     msg.includes("quota") ||
     msg.includes("resource_exhausted") ||
     msg.includes("resource-exhausted") ||
-    msg.includes("exceeded") ||
-    msg.includes("rst_stream")
+    msg.includes("free daily")
   ) {
     if (!serverFirestoreQuotaExhausted) {
       serverFirestoreQuotaExhausted = true;
@@ -107,6 +106,9 @@ const deletedIdsJsonPath = path.resolve(process.cwd(), "server/data/deleted_ids.
 const rootDeletedIdsJsonPath = path.resolve(process.cwd(), "data/deleted_ids.json");
 const contactsJsonPath = path.resolve(process.cwd(), "server/data/contacts.json");
 const rootContactsJsonPath = path.resolve(process.cwd(), "data/contacts.json");
+const branchesJsonPath = path.resolve(process.cwd(), "server/data/branches.json");
+const rootBranchesJsonPath = path.resolve(process.cwd(), "data/branches.json");
+const deletedBranchesJsonPath = path.resolve(process.cwd(), "server/data/deleted_branches.json");
 
 const clanDataJsonPath = path.resolve(process.cwd(), "siara-maina-clan-data.json");
 const rootMembersJsonPath = path.resolve(process.cwd(), "data/members.json");
@@ -167,7 +169,12 @@ export function recordDeletion(id: string, member?: any, deletedBy: string = "sy
   if (!id) return;
   const list = getDeletedRegistry();
   const idStr = String(id).trim();
-  const clanNum = String(member?.clanMemberNumber || member?.clan_member_number || "").trim().toUpperCase();
+  const normIdStr = normalizeCanonicalIdKey(idStr);
+  const rawClan = String(member?.clanMemberNumber || member?.clan_member_number || "").trim().toUpperCase();
+  const clanNum =
+    /^CLAN/i.test(rawClan) || (/^[0-9]+$/.test(rawClan) && !rawClan.includes("MALITI") && !rawClan.includes("SIARA"))
+      ? rawClan.replace(/\s+/g, "-")
+      : "";
   const email = String(member?.email || "").trim().toLowerCase();
   const firstName = String(member?.firstName || member?.first_name || "").trim();
   const lastName = String(member?.lastName || member?.last_name || "").trim();
@@ -175,7 +182,18 @@ export function recordDeletion(id: string, member?: any, deletedBy: string = "sy
   const lnLower = lastName.toLowerCase();
   const nameKey = (fnLower && lnLower) ? `${fnLower}_${lnLower}` : "";
 
-  const exists = list.some(d => d.id === idStr || (clanNum && d.clanMemberNumber === clanNum) || (email && d.email === email) || (nameKey && d.nameKey === nameKey));
+  const exists = list.some(d => {
+    if (!d) return false;
+    const dId = String(d.id || "").trim();
+    const dClan = String(d.clanMemberNumber || "").trim().toUpperCase().replace(/\s+/g, "-");
+    const dEmail = String(d.email || "").trim().toLowerCase();
+    return (
+      dId === idStr ||
+      (normIdStr && normalizeCanonicalIdKey(dId) === normIdStr) ||
+      (clanNum && dClan === clanNum) ||
+      (email && dEmail === email)
+    );
+  });
   if (!exists) {
     list.push({
       id: idStr,
@@ -191,20 +209,23 @@ export function recordDeletion(id: string, member?: any, deletedBy: string = "sy
     writeJsonFile(rootDeletedIdsJsonPath, list);
   }
 
-  // Also purge from members.json immediately
+  // Also purge ONLY the exact deleted member (by ID, explicit Clan Member Number, or Email) from members.json
+  // NEVER purge distinct active members who happen to share the same firstName + lastName!
   const members = readJsonFile(membersJsonPath);
   const filtered = members.filter((m: any) => {
     if (!m) return false;
     const mId = String(m.id || m.recordId || "").trim();
-    const mClan = String(m.clanMemberNumber || "").trim().toUpperCase();
+    const mNormId = normalizeCanonicalIdKey(mId);
+    const mRawClan = String(m.clanMemberNumber || "").trim().toUpperCase();
+    const mClan =
+      /^CLAN/i.test(mRawClan) || (/^[0-9]+$/.test(mRawClan) && !mRawClan.includes("MALITI") && !mRawClan.includes("SIARA"))
+        ? mRawClan.replace(/\s+/g, "-")
+        : "";
     const mEmail = String(m.email || "").trim().toLowerCase();
-    const mFn = String(m.firstName || m.first_name || "").trim().toLowerCase();
-    const mLn = String(m.lastName || m.last_name || "").trim().toLowerCase();
 
-    if (mId && mId === idStr) return false;
+    if (mId && (mId === idStr || (normIdStr && mNormId === normIdStr))) return false;
     if (clanNum && mClan && mClan === clanNum) return false;
     if (email && mEmail && mEmail === email) return false;
-    if (nameKey && mFn && mLn && `${mFn}_${mLn}` === nameKey) return false;
     return true;
   });
   writeJsonFile(membersJsonPath, filtered);
@@ -381,6 +402,282 @@ export interface ContactInquiry {
   updatedAt?: string;
 }
 
+export interface GenealogyBranchRecord {
+  id: string;
+  name: string;
+  parentBranchId: string;
+  tier: "foundational" | "primary" | "sub-branch" | "house" | "collateral";
+  rootAncestorId: string;
+  color: string;
+  originRegion: string;
+  foundingEra: string;
+  description: string;
+  sortOrder: number;
+  isCore: boolean;
+  active: boolean;
+  createdBy?: string;
+  createdByEmail?: string;
+  updatedBy?: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export const CORE_GENEALOGY_BRANCHES_SERVER: GenealogyBranchRecord[] = [
+  {
+    id: "heritage",
+    name: "Foundational Ancestry",
+    parentBranchId: "",
+    tier: "foundational",
+    rootAncestorId: "ngowi1",
+    color: "#d97706",
+    originRegion: "Marangu Moye, Kilimanjaro",
+    foundingEra: "c. 1800s",
+    description:
+      "Foundational ancestral lineage beginning with NGOWI I (Mkamba Aliyetokea Marangu Moye) and early clan forebears.",
+    sortOrder: 0,
+    isCore: true,
+    active: true,
+  },
+  {
+    id: "siara",
+    name: "Siara Branch",
+    parentBranchId: "heritage",
+    tier: "primary",
+    rootAncestorId: "siara",
+    color: "#0284c7",
+    originRegion: "Kilimanjaro, Tanzania & Diaspora",
+    foundingEra: "Early 1900s",
+    description:
+      "Primary lineage descending from James Siara, encompassing multiple generational households across East Africa and abroad.",
+    sortOrder: 10,
+    isCore: true,
+    active: true,
+  },
+  {
+    id: "maliti",
+    name: "Maliti Family",
+    parentBranchId: "siara",
+    tier: "sub-branch",
+    rootAncestorId: "josephMaliti",
+    color: "#0d9488",
+    originRegion: "Kilimanjaro, Tanzania & Diaspora",
+    foundingEra: "Mid-1900s",
+    description:
+      "Distinguished family sub-branch within the Siara lineage descending from Joseph Maliti.",
+    sortOrder: 20,
+    isCore: true,
+    active: true,
+  },
+  {
+    id: "maina",
+    name: "Maina Branch",
+    parentBranchId: "heritage",
+    tier: "primary",
+    rootAncestorId: "maina",
+    color: "#e11d48",
+    originRegion: "Kilimanjaro, Tanzania & Beyond",
+    foundingEra: "Early 1900s",
+    description:
+      "Primary lineage descending from Maina, preserving collateral family histories and descendants.",
+    sortOrder: 30,
+    isCore: true,
+    active: true,
+  },
+  {
+    id: "masaki",
+    name: "Masaki Branch",
+    parentBranchId: "heritage",
+    tier: "primary",
+    rootAncestorId: "member-1788457645229",
+    color: "#7c3aed",
+    originRegion: "Kilimanjaro & Regional Diaspora",
+    foundingEra: "Early 1900s",
+    description:
+      "Lineage of the Masaki branch documented within the SiaraMaina clan records.",
+    sortOrder: 40,
+    isCore: true,
+    active: true,
+  },
+];
+
+const CORE_BRANCH_ID_SET = new Set(CORE_GENEALOGY_BRANCHES_SERVER.map((b) => b.id));
+const VALID_BRANCH_TIERS = new Set(["foundational", "primary", "sub-branch", "house", "collateral"]);
+
+function slugifyServerBranchId(input: any): string {
+  return String(input || "")
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9_\-\s]+/g, "")
+    .replace(/\s+/g, "-")
+    .replace(/-+/g, "-")
+    .replace(/^[-_]+|[-_]+$/g, "")
+    .slice(0, 64);
+}
+
+function sanitizeServerBranchColor(hex: any, fallback = "#15803d"): string {
+  const clean = String(hex || "").trim();
+  if (/^#[0-9a-fA-F]{6}$/.test(clean)) return clean.toLowerCase();
+  if (/^#[0-9a-fA-F]{3}$/.test(clean)) {
+    return ("#" + clean[1] + clean[1] + clean[2] + clean[2] + clean[3] + clean[3]).toLowerCase();
+  }
+  return fallback;
+}
+
+export function sanitizeBranchRecord(raw: any): GenealogyBranchRecord | null {
+  if (!raw || typeof raw !== "object") return null;
+  const id = slugifyServerBranchId(raw.id || raw.key || raw.slug || "");
+  if (!id || !/^[a-zA-Z0-9_\-]+$/.test(id)) return null;
+  const coreDefault = CORE_GENEALOGY_BRANCHES_SERVER.find((b) => b.id === id);
+  const name = String(raw.name || (coreDefault ? coreDefault.name : id)).trim().slice(0, 120);
+  if (!name) return null;
+  const rawTier = String(raw.tier || (coreDefault ? coreDefault.tier : "sub-branch")).toLowerCase().trim();
+  const tier = (VALID_BRANCH_TIERS.has(rawTier) ? rawTier : "sub-branch") as GenealogyBranchRecord["tier"];
+  let parentBranchId = slugifyServerBranchId(
+    raw.parentBranchId !== undefined ? raw.parentBranchId : coreDefault ? coreDefault.parentBranchId : ""
+  );
+  if (parentBranchId === id) parentBranchId = "";
+  const sortNum = Number(raw.sortOrder);
+
+  const out: GenealogyBranchRecord = {
+    id,
+    name,
+    parentBranchId: parentBranchId.slice(0, 64),
+    tier,
+    rootAncestorId: String(
+      raw.rootAncestorId !== undefined ? raw.rootAncestorId : coreDefault ? coreDefault.rootAncestorId : ""
+    )
+      .trim()
+      .slice(0, 128),
+    color: sanitizeServerBranchColor(raw.color || (coreDefault ? coreDefault.color : "#15803d")),
+    originRegion: String(
+      raw.originRegion !== undefined ? raw.originRegion : coreDefault ? coreDefault.originRegion : ""
+    )
+      .trim()
+      .slice(0, 200),
+    foundingEra: String(
+      raw.foundingEra !== undefined ? raw.foundingEra : coreDefault ? coreDefault.foundingEra : ""
+    )
+      .trim()
+      .slice(0, 80),
+    description: String(
+      raw.description !== undefined ? raw.description : coreDefault ? coreDefault.description : ""
+    )
+      .trim()
+      .slice(0, 2000),
+    sortOrder:
+      Number.isFinite(sortNum) && sortNum >= 0 && sortNum <= 9999
+        ? Math.round(sortNum)
+        : coreDefault
+          ? coreDefault.sortOrder
+          : 100,
+    isCore: CORE_BRANCH_ID_SET.has(id) ? true : Boolean(raw.isCore),
+    active: raw.active !== false,
+  };
+  if (raw.createdBy) out.createdBy = String(raw.createdBy).slice(0, 128);
+  if (raw.createdByEmail) out.createdByEmail = String(raw.createdByEmail).toLowerCase().trim().slice(0, 254);
+  if (raw.updatedBy) out.updatedBy = String(raw.updatedBy).toLowerCase().trim().slice(0, 254);
+  if (raw.createdAt) out.createdAt = String(raw.createdAt).slice(0, 64);
+  if (raw.updatedAt) out.updatedAt = String(raw.updatedAt).slice(0, 64);
+  return out;
+}
+
+export function computeBranchesDataHash(branches: GenealogyBranchRecord[]): string {
+  const normalized = (Array.isArray(branches) ? branches : [])
+    .filter((b) => b && b.id && b.active !== false)
+    .map((b) =>
+      [
+        b.id,
+        b.name,
+        b.parentBranchId || "",
+        b.tier || "",
+        b.rootAncestorId || "",
+        b.color || "",
+        b.originRegion || "",
+        b.foundingEra || "",
+        b.sortOrder ?? 100,
+        b.updatedAt || "",
+      ].join("|")
+    )
+    .sort()
+    .join("\n");
+  return crypto.createHash("sha256").update(normalized).digest("hex").slice(0, 16);
+}
+
+function getDeletedBranchesMap(): Map<string, number> {
+  const map = new Map<string, number>();
+  const list = readJsonFile(deletedBranchesJsonPath);
+  if (Array.isArray(list)) {
+    for (const item of list) {
+      if (item && item.id) {
+        const id = slugifyServerBranchId(item.id);
+        const ts = item.deletedAt ? Date.parse(String(item.deletedAt)) || 0 : 0;
+        if (id && !CORE_BRANCH_ID_SET.has(id)) {
+          map.set(id, ts);
+        }
+      }
+    }
+  }
+  return map;
+}
+
+function recordBranchDeletion(branchId: string, deletedBy = "system") {
+  const id = slugifyServerBranchId(branchId);
+  if (!id || CORE_BRANCH_ID_SET.has(id)) return;
+  const list = readJsonFile(deletedBranchesJsonPath).filter((x: any) => x && slugifyServerBranchId(x.id) !== id);
+  list.push({ id, deletedAt: new Date().toISOString(), deletedBy });
+  writeJsonFile(deletedBranchesJsonPath, list.slice(-200));
+}
+
+function unrecordBranchDeletion(branchId: string) {
+  const id = slugifyServerBranchId(branchId);
+  if (!id) return;
+  const list = readJsonFile(deletedBranchesJsonPath);
+  const filtered = list.filter((x: any) => x && slugifyServerBranchId(x.id) !== id);
+  if (filtered.length !== list.length) {
+    writeJsonFile(deletedBranchesJsonPath, filtered);
+  }
+}
+
+function readLocalBranchesMerged(): GenealogyBranchRecord[] {
+  const deletedMap = getDeletedBranchesMap();
+  const byId = new Map<string, GenealogyBranchRecord>();
+  CORE_GENEALOGY_BRANCHES_SERVER.forEach((b) => byId.set(b.id, { ...b }));
+  const rootList = readJsonFile(rootBranchesJsonPath);
+  const serverList = readJsonFile(branchesJsonPath);
+  const allRaw = [...(Array.isArray(rootList) ? rootList : []), ...(Array.isArray(serverList) ? serverList : [])];
+  for (const raw of allRaw) {
+    const norm = sanitizeBranchRecord(raw);
+    if (!norm || norm.active === false) continue;
+    const deletedTs = deletedMap.get(norm.id);
+    if (deletedTs !== undefined) {
+      const updatedTs = norm.updatedAt ? Date.parse(norm.updatedAt) || 0 : 0;
+      if (!updatedTs || updatedTs <= deletedTs) continue;
+    }
+    const existing = byId.get(norm.id);
+    if (!existing) {
+      byId.set(norm.id, norm);
+    } else {
+      const exMs = existing.updatedAt ? Date.parse(existing.updatedAt) || 0 : 0;
+      const inMs = norm.updatedAt ? Date.parse(norm.updatedAt) || 0 : 0;
+      if (inMs >= exMs || (!existing.updatedAt && norm.updatedAt)) {
+        byId.set(norm.id, norm);
+      }
+    }
+  }
+  return Array.from(byId.values()).sort((a, b) =>
+    a.sortOrder !== b.sortOrder ? a.sortOrder - b.sortOrder : a.name.localeCompare(b.name)
+  );
+}
+
+function writeLocalBranchesFiles(branches: GenealogyBranchRecord[]) {
+  const clean = (Array.isArray(branches) ? branches : [])
+    .map((b) => sanitizeBranchRecord(b))
+    .filter((b): b is GenealogyBranchRecord => Boolean(b && b.active !== false))
+    .sort((a, b) => (a.sortOrder !== b.sortOrder ? a.sortOrder - b.sortOrder : a.name.localeCompare(b.name)));
+  writeJsonFile(branchesJsonPath, clean);
+  writeJsonFile(rootBranchesJsonPath, clean);
+}
+
 const SHEET_ALIAS_KEYS_TO_STRIP = new Set([
   "Member ID",
   "MemberID",
@@ -452,6 +749,15 @@ export function sanitizeMemberId(rawId: string): string {
   return cleaned;
 }
 
+export function toFirestoreMemberDocId(rawId: string): string {
+  const s = String(rawId || "").trim();
+  if (!s) return "";
+  if (/^CLAN\s+\d+$/i.test(s)) {
+    return s.replace(/\s+/g, "-").toUpperCase();
+  }
+  return sanitizeMemberId(s) || s;
+}
+
 export function sanitizeForFirestore(obj: any): any {
   if (!obj || typeof obj !== "object") return obj;
   if (Array.isArray(obj)) return obj.map(sanitizeForFirestore);
@@ -476,6 +782,20 @@ export function sanitizeForFirestore(obj: any): any {
       continue;
     }
     clean[k] = (v && typeof v === "object" && !Array.isArray(v)) ? sanitizeForFirestore(v) : v;
+  }
+  if (typeof clean.id === "string" && clean.id && (/^CLAN\s+\d+$/i.test(clean.id) || /\s/.test(clean.id))) {
+    const safeId = toFirestoreMemberDocId(clean.id);
+    if (safeId) {
+      clean.id = safeId;
+      if (Object.prototype.hasOwnProperty.call(clean, "recordId")) {
+        clean.recordId = safeId;
+      }
+    }
+  } else if (typeof clean.recordId === "string" && clean.recordId && (/^CLAN\s+\d+$/i.test(clean.recordId) || /\s/.test(clean.recordId))) {
+    const safeRecId = toFirestoreMemberDocId(clean.recordId);
+    if (safeRecId) {
+      clean.recordId = safeRecId;
+    }
   }
   return clean;
 }
@@ -1275,14 +1595,23 @@ export function resolveRelationReferencesInPool<T extends Record<string, any>>(
 }
 
 let onNewerFirestoreRecordsCb: ((records: ClanMemberRecord[]) => void) | null = null;
+// Server-side Firestore collection list TTL cache to prevent scanning every member/branch doc on every /api/db/pulse & /api/members request
+const FIRESTORE_LIST_CACHE_TTL_MS = 120_000;
+let lastFirestoreMembersScanAt = 0;
+let lastFirestoreBranchesScanAt = 0;
 
 export const dbEngine = {
+  invalidateFirestoreReadCaches: () => {
+    lastFirestoreMembersScanAt = 0;
+    lastFirestoreBranchesScanAt = 0;
+  },
+
   setOnNewerFirestoreRecordsCb: (cb: (records: ClanMemberRecord[]) => void) => {
     onNewerFirestoreRecordsCb = cb;
   },
 
   // Fetch members with soft-delete filter and resilient JSON fallback
-  getMembers: async (includeDeleted = false): Promise<ClanMemberRecord[]> => {
+  getMembers: async (includeDeleted = false, options?: { forceFirestoreRead?: boolean }): Promise<ClanMemberRecord[]> => {
     const deletedList = getDeletedRegistry();
     const deletedIds = new Set(deletedList.map(d => d.id).filter(Boolean));
     const deletedClans = new Set(deletedList.map(d => d.clanMemberNumber).filter(Boolean));
@@ -1312,10 +1641,18 @@ export const dbEngine = {
       return readActiveLocal();
     }
 
+    // Quota efficiency: avoid scanning the full Firestore members collection on every /api/db/pulse or /api/members call.
+    // Local JSON stays synchronously updated on every server write & Google Sheet sync, and browsers receive live updates via onSnapshot + SSE.
+    const nowForCache = Date.now();
+    if (!includeDeleted && !options?.forceFirestoreRead && lastFirestoreMembersScanAt > 0 && (nowForCache - lastFirestoreMembersScanAt) < FIRESTORE_LIST_CACHE_TTL_MS) {
+      return readActiveLocal();
+    }
+
     try {
       const idToken = getRequestFirebaseIdToken();
       if (!idToken) throw new Error("No authenticated Firebase token for request");
       const docs = await fsRestListCollection(FS_PROJECT_ID, FS_DATABASE_ID, "members", idToken);
+      lastFirestoreMembersScanAt = Date.now();
       const localList = readActiveLocal();
       const mergedByNormId = new Map<string, ClanMemberRecord>();
 
@@ -1725,7 +2062,10 @@ export const dbEngine = {
       if (isServerFirestoreAvailable() && idToken) {
         try {
           for (const sib of affectedSiblings) {
-            await fsRestSetDoc(FS_PROJECT_ID, FS_DATABASE_ID, "members", sib.id, sanitizeForFirestore(sib), idToken, true);
+            const safeSibId = toFirestoreMemberDocId(sib.id);
+            if (safeSibId) {
+              await fsRestSetDoc(FS_PROJECT_ID, FS_DATABASE_ID, "members", safeSibId, sanitizeForFirestore(sib), idToken, true);
+            }
           }
         } catch (err) {
           handleServerFirestoreError(err, "syncBidirectionalSiblingLinks:write");
@@ -2075,11 +2415,12 @@ export const dbEngine = {
     const idToken = getRequestFirebaseIdToken();
     if (isServerFirestoreAvailable() && idToken) {
       try {
+        const safeCanonicalId = toFirestoreMemberDocId(canonicalId);
         await fsRestSetDoc(
           FS_PROJECT_ID,
           FS_DATABASE_ID,
           "members",
-          canonicalId,
+          safeCanonicalId,
           sanitizeForFirestore(updatedRecord),
           idToken,
           true
@@ -2127,11 +2468,12 @@ export const dbEngine = {
           updatedSpouse = local[spIdx];
           if (isServerFirestoreAvailable() && idToken) {
             try {
+              const safeSpouseId = toFirestoreMemberDocId(updatedSpouse.id);
               await fsRestSetDoc(
                 FS_PROJECT_ID,
                 FS_DATABASE_ID,
                 "members",
-                updatedSpouse.id,
+                safeSpouseId,
                 sanitizeForFirestore(updatedSpouse),
                 idToken,
                 true
@@ -2203,22 +2545,15 @@ export const dbEngine = {
     };
 
     const idToken = getRequestFirebaseIdToken();
-    if (isServerFirestoreAvailable() && idToken) {
+    const safeDeleteDocId = toFirestoreMemberDocId(id);
+    if (isServerFirestoreAvailable() && idToken && safeDeleteDocId) {
       try {
-        await fsRestSetDoc(FS_PROJECT_ID, FS_DATABASE_ID, "members", id, sanitizeForFirestore(updatedRecord), idToken, true);
-
-        const localCurrent = readJsonFile(membersJsonPath);
-        const activeList = localCurrent.filter((m: any) => m && m.id !== id && m.recordId !== id && !m.deleted && m.active !== false);
-        await fsRestSetDoc(FS_PROJECT_ID, FS_DATABASE_ID, "siaraMainaClan", "records", {
-          project: "SiaraMaina Clan Informatics",
-          records: activeList.map(sanitizeForFirestore),
-          lastUpdated: now
-        }, idToken, true);
+        await fsRestSetDoc(FS_PROJECT_ID, FS_DATABASE_ID, "members", safeDeleteDocId, sanitizeForFirestore(updatedRecord), idToken, true);
       } catch (err) {
         handleServerFirestoreError(err, "softDeleteMember");
       }
     } else if (!isFirestoreEnabled()) {
-      markPendingReconcile("firestore", "delete", id);
+      markPendingReconcile("firestore", "delete", safeDeleteDocId || id);
     }
 
     const local = readJsonFile(membersJsonPath);
@@ -2255,23 +2590,15 @@ export const dbEngine = {
     };
 
     const idToken = getRequestFirebaseIdToken();
-    if (isServerFirestoreAvailable() && idToken) {
+    const safeRestoreDocId = toFirestoreMemberDocId(id);
+    if (isServerFirestoreAvailable() && idToken && safeRestoreDocId) {
       try {
-        await fsRestSetDoc(FS_PROJECT_ID, FS_DATABASE_ID, "members", id, sanitizeForFirestore(restoredRecord), idToken, true);
-
-        const localCurrent = readJsonFile(membersJsonPath);
-        const activeList = localCurrent.filter((m: any) => m && m.id !== id && m.recordId !== id && !m.deleted && m.active !== false);
-        activeList.push(restoredRecord);
-        await fsRestSetDoc(FS_PROJECT_ID, FS_DATABASE_ID, "siaraMainaClan", "records", {
-          project: "SiaraMaina Clan Informatics",
-          records: activeList.map(sanitizeForFirestore),
-          lastUpdated: now
-        }, idToken, true);
+        await fsRestSetDoc(FS_PROJECT_ID, FS_DATABASE_ID, "members", safeRestoreDocId, sanitizeForFirestore(restoredRecord), idToken, true);
       } catch (err) {
         handleServerFirestoreError(err, "restoreMember");
       }
     } else if (!isFirestoreEnabled()) {
-      markPendingReconcile("firestore", "upsert", id);
+      markPendingReconcile("firestore", "upsert", safeRestoreDocId || id);
     }
 
     const local = readJsonFile(membersJsonPath);
@@ -2301,22 +2628,15 @@ export const dbEngine = {
     recordDeletion(id, memberToPurge, userEmail);
 
     const idToken = getRequestFirebaseIdToken();
-    if (isServerFirestoreAvailable() && idToken) {
+    const safePurgeDocId = toFirestoreMemberDocId(id);
+    if (isServerFirestoreAvailable() && idToken && safePurgeDocId) {
       try {
-        await fsRestDeleteDoc(FS_PROJECT_ID, FS_DATABASE_ID, "members", id, idToken);
-
-        const localCurrent = readJsonFile(membersJsonPath);
-        const activeList = localCurrent.filter((m: any) => m && m.id !== id && m.recordId !== id && !m.deleted && m.active !== false);
-        await fsRestSetDoc(FS_PROJECT_ID, FS_DATABASE_ID, "siaraMainaClan", "records", {
-          project: "SiaraMaina Clan Informatics",
-          records: activeList.map(sanitizeForFirestore),
-          lastUpdated: now
-        }, idToken, true);
+        await fsRestDeleteDoc(FS_PROJECT_ID, FS_DATABASE_ID, "members", safePurgeDocId, idToken);
       } catch (err) {
         handleServerFirestoreError(err, "permanentDeleteMember");
       }
     } else {
-      markPendingReconcile("firestore", "delete", id);
+      markPendingReconcile("firestore", "delete", safePurgeDocId || id);
     }
 
     const local = readJsonFile(membersJsonPath);
@@ -2335,9 +2655,10 @@ export const dbEngine = {
   importMembersBatch: async (
     incomingList: any[],
     userEmail: string
-  ): Promise<{ added: number; updated: number; members: ClanMemberRecord[]; mutatedMembers: ClanMemberRecord[] }> => {
+  ): Promise<{ added: number; updated: number; skippedRecentEdits: number; members: ClanMemberRecord[]; mutatedMembers: ClanMemberRecord[]; reciprocalUnlinkedMembers?: ClanMemberRecord[] }> => {
     let added = 0;
     let updated = 0;
+    let skippedRecentEdits = 0;
     const mutatedMembersMap = new Map<string, ClanMemberRecord>();
     const currentList = await dbEngine.getMembers(true);
 
@@ -2488,7 +2809,8 @@ export const dbEngine = {
       };
 
       if (existing) {
-        // Protect very recently edited profiles (20s window) from being overwritten by a stale background Sheet read
+        // Protect in-flight/just-saved app profiles (short 4s window) from being overwritten by an overlapping Sheet read;
+        // report skippedRecentEdits so serverSyncSheetToApp does NOT cache the Sheet hash and retries immediately on the next poll
         if (isAutoSyncCall && existing.updatedAt) {
           const modifiedBy = String(existing.lastModifiedBy || "").toLowerCase();
           const isRecentAppEdit =
@@ -2496,7 +2818,8 @@ export const dbEngine = {
             modifiedBy !== "google_sheets_sync" &&
             modifiedBy !== "google_sheets_autosync";
           const updatedAgeMs = Date.now() - new Date(existing.updatedAt).getTime();
-          if (isRecentAppEdit && updatedAgeMs >= 0 && updatedAgeMs < 20000) {
+          if (isRecentAppEdit && updatedAgeMs >= 0 && updatedAgeMs < 4000) {
+            skippedRecentEdits++;
             continue;
           }
         }
@@ -2828,27 +3151,22 @@ export const dbEngine = {
     if (mutatedList.length > 0) {
       if (idToken && isServerFirestoreAvailable()) {
         try {
-          // Only write genuinely added/updated members to Firestore (saves 99% write quota!)
+          // Only write genuinely added/updated individual member docs to Firestore (saves >95% write units vs monolithic ledger!)
           for (const m of mutatedList) {
-            await fsRestSetDoc(FS_PROJECT_ID, FS_DATABASE_ID, "members", m.id, sanitizeForFirestore(m), idToken, true);
+            const safeMId = toFirestoreMemberDocId(m.id || m.recordId);
+            if (!safeMId) continue;
+            await fsRestSetDoc(FS_PROJECT_ID, FS_DATABASE_ID, "members", safeMId, sanitizeForFirestore(m), idToken, true);
           }
-
-          const activeList = finalList.filter((m: any) => m && !m.deleted && m.active !== false);
-          await fsRestSetDoc(FS_PROJECT_ID, FS_DATABASE_ID, "siaraMainaClan", "records", {
-            project: "SiaraMaina Clan Informatics",
-            records: activeList.map(sanitizeForFirestore),
-            lastUpdated: new Date().toISOString()
-          }, idToken, true);
         } catch (err: any) {
           handleServerFirestoreError(err, "importMembersBatch");
-          markPendingReconcile("firestore", "upsert", mutatedList.map((m) => m.id));
+          markPendingReconcile("firestore", "upsert", mutatedList.map((m) => toFirestoreMemberDocId(m.id || m.recordId)).filter(Boolean));
         }
       } else {
-        markPendingReconcile("firestore", "upsert", mutatedList.map((m) => m.id));
+        markPendingReconcile("firestore", "upsert", mutatedList.map((m) => toFirestoreMemberDocId(m.id || m.recordId)).filter(Boolean));
       }
     }
 
-    return { added, updated, members: finalList, mutatedMembers: mutatedList, reciprocalUnlinkedMembers };
+    return { added, updated, skippedRecentEdits, members: finalList, mutatedMembers: mutatedList, reciprocalUnlinkedMembers };
   },
 
   // Lossless catch-up reconciliation into Cloud Firestore when Firestore is re-enabled after being paused
@@ -2899,9 +3217,14 @@ export const dbEngine = {
             "phone", "whatsapp", "email", "location", "narrative", "deceased"
           ];
           const recordsDiffer = (a: any, b: any): boolean => {
-            if (compareFields.some((k) => String(a?.[k] ?? "") !== String(b?.[k] ?? ""))) return true;
-            const aS = Array.isArray(a?.siblingIds) ? a.siblingIds.map((s: any) => String(s || "").trim()).filter(Boolean).sort().join("|") : "";
-            const bS = Array.isArray(b?.siblingIds) ? b.siblingIds.map((s: any) => String(s || "").trim()).filter(Boolean).sort().join("|") : "";
+            if (compareFields.some((k) => {
+              if (k === "clanMemberNumber" || k === "fatherId" || k === "motherId" || k === "spouseId") {
+                return normalizeCanonicalIdKey(a?.[k] ?? "") !== normalizeCanonicalIdKey(b?.[k] ?? "");
+              }
+              return String(a?.[k] ?? "") !== String(b?.[k] ?? "");
+            })) return true;
+            const aS = Array.isArray(a?.siblingIds) ? a.siblingIds.map((s: any) => normalizeCanonicalIdKey(s)).filter(Boolean).sort().join("|") : "";
+            const bS = Array.isArray(b?.siblingIds) ? b.siblingIds.map((s: any) => normalizeCanonicalIdKey(s)).filter(Boolean).sort().join("|") : "";
             return aS !== bS;
           };
 
@@ -2988,17 +3311,21 @@ export const dbEngine = {
 
       for (const m of membersToPush) {
         const mId = String(m.id || m.recordId || "").trim();
-        if (!mId) continue;
+        const safeMId = toFirestoreMemberDocId(mId);
+        if (!safeMId) continue;
         try {
           const payload = sanitizeForFirestore({
             ...m,
+            id: safeMId,
+            recordId: safeMId,
             updatedAt: new Date().toISOString(),
             lastModifiedBy: m.lastModifiedBy || "server_autosync",
             updatedBy: "server_autosync",
           });
-          await fsRestSetDoc(FS_PROJECT_ID, FS_DATABASE_ID, "members", mId, payload, idToken, true);
+          await fsRestSetDoc(FS_PROJECT_ID, FS_DATABASE_ID, "members", safeMId, payload, idToken, true);
           upserted++;
           succeededUpsertIds.push(mId);
+          if (safeMId !== mId) succeededUpsertIds.push(safeMId);
         } catch (upErr: any) {
           failedUpserts++;
           handleServerFirestoreError(upErr, "reconcileActiveMembersToFirestore:upsert");
@@ -3008,11 +3335,13 @@ export const dbEngine = {
 
       if (!serverFirestoreQuotaExhausted) {
         for (const delId of targetDeleteIds) {
-          if (!delId) continue;
+          const safeDelId = toFirestoreMemberDocId(delId);
+          if (!safeDelId) continue;
           try {
-            await fsRestDeleteDoc(FS_PROJECT_ID, FS_DATABASE_ID, "members", delId, idToken);
+            await fsRestDeleteDoc(FS_PROJECT_ID, FS_DATABASE_ID, "members", safeDelId, idToken);
             deleted++;
             succeededDeleteIds.push(delId);
+            if (safeDelId !== delId) succeededDeleteIds.push(safeDelId);
           } catch (delErr: any) {
             failedDeletes++;
             handleServerFirestoreError(delErr, "reconcileActiveMembersToFirestore:delete");
@@ -3025,16 +3354,8 @@ export const dbEngine = {
         removePendingReconcileIds("firestore", succeededUpsertIds, succeededDeleteIds);
       }
 
-      if ((upserted > 0 || deleted > 0 || pulledFromFirestore > 0) && !serverFirestoreQuotaExhausted) {
-        try {
-          await fsRestSetDoc(FS_PROJECT_ID, FS_DATABASE_ID, "siaraMainaClan", "records", {
-            project: "SiaraMaina Clan Informatics",
-            records: activeMembers.map(sanitizeForFirestore),
-            lastUpdated: new Date().toISOString(),
-          }, idToken, true);
-        } catch (ledgerErr) {
-          handleServerFirestoreError(ledgerErr, "reconcileActiveMembersToFirestore:ledger");
-        }
+      if (options?.fullDiff) {
+        lastFirestoreMembersScanAt = Date.now();
       }
 
       if (failedUpserts === 0 && failedDeletes === 0 && !serverFirestoreQuotaExhausted) {
@@ -3603,5 +3924,202 @@ export const dbEngine = {
     writeJsonFile(contactsJsonPath, filtered);
     writeJsonFile(rootContactsJsonPath, filtered);
     return true;
+  },
+
+  // Persistent Genealogy Branch Structure (Synced between Backend JSON, Firestore, and all Remote Browsers)
+  getBranches: async (options?: { forceFirestoreRead?: boolean }): Promise<GenealogyBranchRecord[]> => {
+    const localList = readLocalBranchesMerged();
+    const deletedMap = getDeletedBranchesMap();
+
+    if (!isServerFirestoreAvailable()) {
+      return localList;
+    }
+
+    const nowForCache = Date.now();
+    if (!options?.forceFirestoreRead && lastFirestoreBranchesScanAt > 0 && (nowForCache - lastFirestoreBranchesScanAt) < FIRESTORE_LIST_CACHE_TTL_MS) {
+      return localList;
+    }
+
+    try {
+      const idToken = getRequestFirebaseIdToken();
+      if (!idToken) return localList;
+      const docs = await fsRestListCollection(FS_PROJECT_ID, FS_DATABASE_ID, "branches", idToken);
+      lastFirestoreBranchesScanAt = Date.now();
+      if (!Array.isArray(docs) || docs.length === 0) {
+        return localList;
+      }
+
+      const byId = new Map<string, GenealogyBranchRecord>();
+      localList.forEach((b) => byId.set(b.id, b));
+      let changed = false;
+
+      for (const { id: docId, data } of docs) {
+        if (!data) continue;
+        const norm = sanitizeBranchRecord({ id: docId, ...data });
+        if (!norm || norm.active === false) continue;
+        const deletedTs = deletedMap.get(norm.id);
+        if (deletedTs !== undefined) {
+          const remoteTs = norm.updatedAt ? Date.parse(norm.updatedAt) || 0 : 0;
+          if (!remoteTs || remoteTs <= deletedTs) continue;
+        }
+        const existing = byId.get(norm.id);
+        if (!existing) {
+          byId.set(norm.id, norm);
+          changed = true;
+        } else {
+          const exMs = existing.updatedAt ? Date.parse(existing.updatedAt) || 0 : 0;
+          const inMs = norm.updatedAt ? Date.parse(norm.updatedAt) || 0 : 0;
+          if (inMs > exMs || (!existing.updatedAt && norm.updatedAt)) {
+            byId.set(norm.id, norm);
+            changed = true;
+          }
+        }
+      }
+
+      const merged = Array.from(byId.values()).sort((a, b) =>
+        a.sortOrder !== b.sortOrder ? a.sortOrder - b.sortOrder : a.name.localeCompare(b.name)
+      );
+      if (changed) {
+        writeLocalBranchesFiles(merged);
+      }
+      return merged;
+    } catch (err) {
+      handleServerFirestoreError(err, "getBranches");
+      return localList;
+    }
+  },
+
+  saveBranch: async (
+    rawBranch: any,
+    actorEmail = "system",
+    actorUid = ""
+  ): Promise<GenealogyBranchRecord | null> => {
+    const existingList = readLocalBranchesMerged();
+    const candidate = sanitizeBranchRecord(rawBranch);
+    if (!candidate) return null;
+
+    const existing = existingList.find((b) => b.id === candidate.id);
+    const nowIso = new Date().toISOString();
+    const finalDoc: GenealogyBranchRecord = {
+      ...candidate,
+      isCore: CORE_BRANCH_ID_SET.has(candidate.id) ? true : candidate.isCore,
+      active: true,
+      createdBy: existing?.createdBy || candidate.createdBy || String(actorUid || "").slice(0, 128) || undefined,
+      createdByEmail:
+        existing?.createdByEmail ||
+        candidate.createdByEmail ||
+        String(actorEmail || "").toLowerCase().trim().slice(0, 254) ||
+        undefined,
+      updatedBy: String(actorEmail || candidate.updatedBy || "").toLowerCase().trim().slice(0, 254) || undefined,
+      createdAt: existing?.createdAt || candidate.createdAt || nowIso,
+      updatedAt: nowIso,
+    };
+
+    unrecordBranchDeletion(finalDoc.id);
+
+    const byId = new Map<string, GenealogyBranchRecord>();
+    existingList.forEach((b) => byId.set(b.id, b));
+    byId.set(finalDoc.id, finalDoc);
+    const nextList = Array.from(byId.values()).sort((a, b) =>
+      a.sortOrder !== b.sortOrder ? a.sortOrder - b.sortOrder : a.name.localeCompare(b.name)
+    );
+    writeLocalBranchesFiles(nextList);
+
+    const idToken = getRequestFirebaseIdToken();
+    if (isServerFirestoreAvailable() && idToken) {
+      try {
+        await fsRestSetDoc(
+          FS_PROJECT_ID,
+          FS_DATABASE_ID,
+          "branches",
+          finalDoc.id,
+          sanitizeBranchRecord(finalDoc),
+          idToken,
+          false
+        );
+      } catch (err) {
+        handleServerFirestoreError(err, "saveBranch");
+      }
+    }
+
+    return finalDoc;
+  },
+
+  syncBranchesFromClient: async (
+    incomingBranches: any[]
+  ): Promise<{ branches: GenealogyBranchRecord[]; changed: boolean; branchesHash: string }> => {
+    const existingList = readLocalBranchesMerged();
+    const prevHash = computeBranchesDataHash(existingList);
+    const deletedMap = getDeletedBranchesMap();
+
+    const byId = new Map<string, GenealogyBranchRecord>();
+    existingList.forEach((b) => byId.set(b.id, b));
+
+    for (const raw of Array.isArray(incomingBranches) ? incomingBranches : []) {
+      const norm = sanitizeBranchRecord(raw);
+      if (!norm || norm.active === false) continue;
+      const deletedTs = deletedMap.get(norm.id);
+      if (deletedTs !== undefined) {
+        const inTs = norm.updatedAt ? Date.parse(norm.updatedAt) || 0 : 0;
+        if (!inTs || inTs <= deletedTs) continue;
+      }
+      const existing = byId.get(norm.id);
+      if (!existing) {
+        byId.set(norm.id, norm);
+      } else {
+        const exMs = existing.updatedAt ? Date.parse(existing.updatedAt) || 0 : 0;
+        const inMs = norm.updatedAt ? Date.parse(norm.updatedAt) || 0 : 0;
+        // Prefer incoming if newer timestamp, or if existing is core default without updatedAt while incoming has custom metadata
+        if (inMs > exMs || (!existing.updatedAt && norm.updatedAt)) {
+          byId.set(norm.id, norm);
+        }
+      }
+    }
+
+    const merged = Array.from(byId.values()).sort((a, b) =>
+      a.sortOrder !== b.sortOrder ? a.sortOrder - b.sortOrder : a.name.localeCompare(b.name)
+    );
+    const nextHash = computeBranchesDataHash(merged);
+    const changed = nextHash !== prevHash;
+    if (changed) {
+      writeLocalBranchesFiles(merged);
+    }
+    return { branches: merged, changed, branchesHash: nextHash };
+  },
+
+  deleteBranch: async (branchId: string, actorEmail = "system"): Promise<{ deleted: boolean; branches: GenealogyBranchRecord[] }> => {
+    const id = slugifyServerBranchId(branchId);
+    const existingList = readLocalBranchesMerged();
+    if (!id || CORE_BRANCH_ID_SET.has(id)) {
+      return { deleted: false, branches: existingList };
+    }
+    const target = existingList.find((b) => b.id === id);
+    if (!target) {
+      return { deleted: false, branches: existingList };
+    }
+
+    const fallbackParent = target.parentBranchId || "heritage";
+    const nowIso = new Date().toISOString();
+    const nextList = existingList
+      .filter((b) => b.id !== id)
+      .map((b) =>
+        b.parentBranchId === id
+          ? { ...b, parentBranchId: fallbackParent, updatedAt: nowIso, updatedBy: actorEmail }
+          : b
+      );
+
+    recordBranchDeletion(id, actorEmail);
+    writeLocalBranchesFiles(nextList);
+
+    const idToken = getRequestFirebaseIdToken();
+    if (isServerFirestoreAvailable() && idToken) {
+      try {
+        await fsRestDeleteDoc(FS_PROJECT_ID, FS_DATABASE_ID, "branches", id, idToken);
+      } catch (err) {
+        handleServerFirestoreError(err, "deleteBranch");
+      }
+    }
+
+    return { deleted: true, branches: nextList };
   },
 };

@@ -195,8 +195,8 @@ let pendingGoogleSheetsFlushTimer: ReturnType<typeof setTimeout> | null = null;
 let activeSheetWriteTasks = 0;
 let lastSheetWriteCompletedAt = 0;
 
-// Grace window after any App -> Sheet write/delete completes before Sheet -> App background sync reads again
-const SHEET_WRITE_COOLDOWN_MS = 10000;
+// Short grace window after any App -> Sheet write/delete completes (Apps Script flushes synchronously before HTTP 200)
+const SHEET_WRITE_COOLDOWN_MS = 2500;
 
 export function markSheetWriteActivity() {
   lastSheetWriteCompletedAt = Date.now();

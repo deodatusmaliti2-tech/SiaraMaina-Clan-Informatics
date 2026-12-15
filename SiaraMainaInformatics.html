@@ -136,7 +136,22 @@
         var raw = localStorage.getItem("siara_recently_deleted_ids");
         if (!raw) return new Set();
         var arr = JSON.parse(raw);
-        return new Set(Array.isArray(arr) ? arr : []);
+        if (!Array.isArray(arr)) return new Set();
+        // Auto-prune legacy bare "firstname_lastname" / "firstname_single" suppression keys so active clan members sharing a first+last name are never hidden
+        if (!window._prunedLegacyDeletedNameKeys) {
+          window._prunedLegacyDeletedNameKeys = true;
+          var pruned = arr.filter(function(k) {
+            var s = String(k || "").trim();
+            if (!s) return false;
+            var isLegacyNamePair = /^[a-z]+_[a-z]+$/i.test(s) && !/^(rec|sheet|member|clan|user|notif|bulk|test)_/i.test(s);
+            return !isLegacyNamePair;
+          });
+          if (pruned.length !== arr.length) {
+            try { localStorage.setItem("siara_recently_deleted_ids", JSON.stringify(pruned)); } catch(_) {}
+            arr = pruned;
+          }
+        }
+        return new Set(arr);
       } catch(e) {
         return new Set();
       }
@@ -210,25 +225,26 @@
       return false;
     }
 
-    function addPersistentDeletedId(id, email, clanNumber, firstName, lastName, isLocalUserDelete) {
+    function addPersistentDeletedId(id, email, clanNumber, _firstName, _lastName, isLocalUserDelete) {
       try {
         var set = getPersistentDeletedIds();
         if (id) {
           var rawId = String(id).trim();
           var cleanId = rawId.replace(/[[\]]/g, "").trim();
+          var normId = cleanId.replace(/\s+/g, "-");
           if (rawId) set.add(rawId);
           if (cleanId) set.add(cleanId);
+          if (normId) set.add(normId);
         }
         if (email) set.add(String(email).toLowerCase().trim());
         if (clanNumber) {
           var rawClan = String(clanNumber).toUpperCase().trim();
           var cleanClan = rawClan.replace(/[[\]]/g, "").trim();
+          var normClan = cleanClan.replace(/\s+/g, "-");
           if (rawClan) set.add(rawClan);
           if (cleanClan) set.add(cleanClan);
+          if (normClan) set.add(normClan);
         }
-        var fn = String(firstName || "").trim().toLowerCase();
-        var ln = String(lastName || "").trim().toLowerCase();
-        if (fn && ln) set.add(fn + "_" + ln);
         localStorage.setItem("siara_recently_deleted_ids", JSON.stringify(Array.from(set)));
         window._recentlyDeletedMemberIds = set;
         if (isLocalUserDelete === true) {
@@ -335,23 +351,22 @@
       }
     }
 
-    function isMemberDeleted(id, email, clanNumber, firstName, lastName) {
+    function isMemberDeleted(id, email, clanNumber, _firstName, _lastName) {
       var set = getPersistentDeletedIds();
       var rawId = id ? String(id).trim() : "";
       var cleanId = rawId ? rawId.replace(/[[\]]/g, "").trim() : "";
+      var normId = cleanId ? cleanId.replace(/\s+/g, "-") : "";
       if (rawId && set.has(rawId)) return true;
       if (cleanId && set.has(cleanId)) return true;
+      if (normId && set.has(normId)) return true;
 
       var rawClan = clanNumber ? String(clanNumber).toUpperCase().trim() : "";
       var cleanClan = rawClan ? rawClan.replace(/[[\]]/g, "").trim() : "";
-      if (rawClan && set.has(rawClan)) return true;
-      if (cleanClan && set.has(cleanClan)) return true;
+      var normClan = cleanClan ? cleanClan.replace(/\s+/g, "-") : "";
+      var isExplicitClan = Boolean(cleanClan && (/^CLAN/i.test(cleanClan) || (/^[0-9]+$/.test(cleanClan) && cleanClan.indexOf("MALITI") === -1 && cleanClan.indexOf("SIARA") === -1)));
+      if (isExplicitClan && (set.has(rawClan) || set.has(cleanClan) || (normClan && set.has(normClan)))) return true;
 
       if (email && set.has(String(email).toLowerCase().trim())) return true;
-
-      var fn = String(firstName || "").trim().toLowerCase();
-      var ln = String(lastName || "").trim().toLowerCase();
-      if (fn && set.has(ln ? (fn + "_" + ln) : (fn + "_single"))) return true;
 
       return false;
     }
@@ -1508,7 +1523,12 @@
 
               // PHASE 1: Initial hydration snapshot (single O(N) reconciliation)
               if (!initialSnapshotProcessed) {
-                initialSnapshotProcessed = true;
+                const onStaticHostNow = Boolean(window.location && window.location.hostname && window.location.hostname.includes("github.io"));
+                const sheetsActiveOnBoot = !(typeof window.isSheetsAutoSyncPaused === "function" && window.isSheetsAutoSyncPaused());
+                const backendStillLoadingNow = Boolean(!onStaticHostNow && sheetsActiveOnBoot && (window._inbuiltLoadInFlight || !window._lastInbuiltLoadCompletedAt));
+
+                // Always keep _lastFirestoreMembersMap hydrated so reconciliation knows Firestore's state,
+                // even if we defer painting UI until the authoritative server+Sheets load completes.
                 window._lastFirestoreMembersMap = new Map();
                 const updatedList = [];
                 if (snapshot && typeof snapshot.forEach === "function") {
@@ -1530,6 +1550,33 @@
                     }
                   });
                 }
+
+                // Never paint a stale offline IndexedDB cache snapshot over existing records or while live server data is loading
+                if (isFromCache && !hasPendingWrites && ((Array.isArray(cur) && cur.length > 0) || backendStillLoadingNow)) {
+                  return;
+                }
+
+                // On live backend hosts with Sheets active, do NOT let a lagging Firestore collection snapshot flash fewer members
+                // before loadInbuiltBackendData() delivers the authoritative Sheet-synced dataset!
+                if (backendStillLoadingNow) {
+                  initialSnapshotProcessed = !isFromCache;
+                  if (updatedList.length > 0 && (!Array.isArray(cur) || cur.length === 0)) {
+                    clearTimeout(window._deferredFsPhase1Timer);
+                    window._deferredFsPhase1Timer = setTimeout(function() {
+                      const curAfterWait = (typeof records !== "undefined" && Array.isArray(records)) ? records : (window.records || []);
+                      if (curAfterWait.length === 0 && !window._lastInbuiltLoadCompletedAt && updatedList.length > 0) {
+                        window.records = updatedList;
+                        if (typeof records !== "undefined") records = updatedList;
+                        if (typeof rebuildRecordIndexes === "function") rebuildRecordIndexes();
+                        if (typeof updateMetrics === "function") updateMetrics();
+                        if (typeof refreshActiveClanViews === "function") refreshActiveClanViews(false, false);
+                      }
+                    }, 4000);
+                  }
+                  return;
+                }
+
+                initialSnapshotProcessed = !isFromCache;
                 if (updatedList.length > 0) {
                   let mergedList = (typeof window.mergePreservingRecentSaves === "function")
                     ? window.mergePreservingRecentSaves(cur, updatedList, 30000)
@@ -1726,9 +1773,9 @@
                     }
                   }
 
-                  // Trigger automatic Cloud Firestore reconciliation only when BOTH databases are active
+                  // Trigger automatic Cloud Firestore reconciliation only when BOTH databases are active and snapshot is from live server (not stale cache)
                   const sheetsActiveNow = !(typeof window.isSheetsAutoSyncPaused === "function" && window.isSheetsAutoSyncPaused());
-                  if (sheetsActiveNow && !window._firestoreSyncPaused && (staleFsIdsDetected.length > 0 || hasMissingFsDocs || liveSheetIds) && typeof window.reconcileCloudFirestoreWithLiveSheet === "function") {
+                  if (!isFromCache && sheetsActiveNow && !window._firestoreSyncPaused && (staleFsIdsDetected.length > 0 || hasMissingFsDocs || liveSheetIds) && typeof window.reconcileCloudFirestoreWithLiveSheet === "function") {
                     setTimeout(function() {
                       window.reconcileCloudFirestoreWithLiveSheet(
                         window.records || mergedList,
@@ -3660,7 +3707,12 @@
                   const fk = compareFields[fi];
                   const sv = normText(sheetRec[fk]);
                   const fv = normText(data[fk]);
-                  if (sv !== fv) {
+                  if (fk === "clanMemberNumber" || fk === "fatherId" || fk === "motherId" || fk === "spouseId") {
+                    if (normId(sv) !== normId(fv)) {
+                      differs = true;
+                      break;
+                    }
+                  } else if (sv !== fv) {
                     differs = true;
                     break;
                   }
@@ -3670,9 +3722,10 @@
                 differs = true;
               }
               if (differs) {
+                const safeDocId = String(docId || "").trim().replace(/[^a-zA-Z0-9_\-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 128) || docId;
                 const mirrorPayload = Object.assign({}, sheetRec, {
-                  id: docId,
-                  recordId: docId,
+                  id: safeDocId,
+                  recordId: safeDocId,
                   fatherId: normText(sheetRec.fatherId),
                   motherId: normText(sheetRec.motherId),
                   spouseId: normText(sheetRec.spouseId),
@@ -3743,11 +3796,14 @@
             for (let si = 0; si < sheetRecords.length; si++) {
               const sRec = sheetRecords[si];
               if (!sRec) continue;
-              const sId = normText(sRec.id || sRec.recordId);
+              const sIdRaw = normText(sRec.id || sRec.recordId);
+              const sId = sIdRaw.replace(/[^a-zA-Z0-9_\-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 128);
               if (!sId || fsNormSet.has(normId(sId))) continue;
               const sOrigMs = sRec.updatedAt ? (Date.parse(sRec.updatedAt) || 0) : 0;
               priorityMirrorSortMs.set(sId, sOrigMs);
               priorityMembersToMirror.push(Object.assign({}, sRec, {
+                id: sId,
+                recordId: sId,
                 updatedAt: new Date().toISOString(),
                 updatedBy: "firestore_sheet_reconcile",
                 lastModifiedBy: "firestore_sheet_reconcile"
@@ -13548,14 +13604,19 @@ function doGet(e) {
           return;
         }
         if (window._recentlyDeletedMemberIds && (
-          window._recentlyDeletedMemberIds.has(rId) || 
-          (clanNum && window._recentlyDeletedMemberIds.has(clanNum)) || 
-          (emailKey && window._recentlyDeletedMemberIds.has(emailKey)) ||
-          (fn && ln && window._recentlyDeletedMemberIds.has(fn + "_" + ln))
+          window._recentlyDeletedMemberIds.has(rId) ||
+          (rId && window._recentlyDeletedMemberIds.has(rId.replace(/\s+/g, "-"))) ||
+          (clanNum && window._recentlyDeletedMemberIds.has(clanNum)) ||
+          (emailKey && window._recentlyDeletedMemberIds.has(emailKey))
         )) {
           return;
         }
 
+        if (/^CLAN\s+\d+$/i.test(rId)) {
+          rId = rId.replace(/\s+/g, "-").toUpperCase();
+          r.id = rId;
+          normIdKey = canonicalMemberIdKey(rId);
+        }
         if (!rId) {
           rId = "rec_" + Math.random().toString(36).substring(2, 9);
           r.id = rId;
@@ -13671,7 +13732,7 @@ function doGet(e) {
         }
         incoming.deleted = false;
         incoming.active = true;
-      } else if (incoming.deleted === true || incoming.active === false || incoming.status === "deleted" || (typeof isMemberDeleted === "function" && isMemberDeleted(incId, incEmail, incClan, incFn, incLn)) || (window._recentlyDeletedMemberIds && (window._recentlyDeletedMemberIds.has(incId) || (incClan && window._recentlyDeletedMemberIds.has(incClan)) || (incFn && incLn && window._recentlyDeletedMemberIds.has(incFn + "_" + incLn))))) {
+      } else if (incoming.deleted === true || incoming.active === false || incoming.status === "deleted" || (typeof isMemberDeleted === "function" && isMemberDeleted(incId, incEmail, incClan, incFn, incLn)) || (window._recentlyDeletedMemberIds && (window._recentlyDeletedMemberIds.has(incId) || (incId && window._recentlyDeletedMemberIds.has(incId.replace(/\s+/g, "-"))) || (incClan && window._recentlyDeletedMemberIds.has(incClan)) || (incEmail && window._recentlyDeletedMemberIds.has(incEmail))))) {
         return { record: null, isNew: false, isDeleted: true };
       }
 
@@ -14468,17 +14529,24 @@ function doGet(e) {
             }
             if (!isRecentlySaved && window._recentlySavedMemberTimestamps instanceof Map && rId) {
               var recentTs = window._recentlySavedMemberTimestamps.get(String(rId)) || 0;
-              if (recentTs > 0 && Date.now() - recentTs < 90000) {
+              if (recentTs > 0 && Date.now() - recentTs < 10000) {
                 isRecentlySaved = true;
               }
             }
             if (!isRecentlySaved && (rec.createdAt || rec.updatedAt)) {
-              var touchedMs = Math.max(
-                rec.createdAt ? new Date(rec.createdAt).getTime() : 0,
-                rec.updatedAt ? new Date(rec.updatedAt).getTime() : 0
+              var alreadySeenOnSheet = Boolean(
+                window._serverSheetSeenIds instanceof Set &&
+                ((rId && window._serverSheetSeenIds.has(String(rId).toLowerCase())) ||
+                 (rNormKey && window._serverSheetSeenIds.has(String(rNormKey).toLowerCase())))
               );
-              if (touchedMs > 0 && Date.now() - touchedMs < 90000) {
-                isRecentlySaved = true;
+              if (!alreadySeenOnSheet) {
+                var touchedMs = Math.max(
+                  rec.createdAt ? new Date(rec.createdAt).getTime() : 0,
+                  rec.updatedAt ? new Date(rec.updatedAt).getTime() : 0
+                );
+                if (touchedMs > 0 && Date.now() - touchedMs < 8000) {
+                  isRecentlySaved = true;
+                }
               }
             }
 
@@ -18341,7 +18409,7 @@ SiaraMaina Clan Council & Administration`;
                   window._lastLiveSheetAuthoritativeIds = authoritativeKeys;
                   window._lastLiveSheetAuthoritativeCount = cleanServerMembers.length;
                   window._lastLiveSheetSyncAt = Date.now();
-                  window._deferredAuthSheetRetryDone = false;
+                  window._deferredAuthSheetRetryCount = 0;
                   if (json.dataHash) window._lastSheetContentChecksum = String(json.dataHash);
                 }
 
@@ -18358,15 +18426,16 @@ SiaraMaina Clan Council & Administration`;
                 var hasFresherLiveSheetNow = Boolean(
                   !sheetsIsAuthoritative &&
                   window._lastLiveSheetSyncAt &&
-                  (Date.now() - Number(window._lastLiveSheetSyncAt)) < 120000 &&
+                  (Date.now() - Number(window._lastLiveSheetSyncAt)) < 30 * 60 * 1000 &&
                   currentBeforeMerge.length > cleanServerMembers.length
                 );
                 var nextServerRecords;
                 if (hasFresherLiveSheetNow && typeof deduplicateClanRecords === "function") {
                   nextServerRecords = deduplicateClanRecords(cleanServerMembers.concat(currentBeforeMerge));
                 } else {
+                  var mergeGraceMs = sheetsIsAuthoritative ? 4000 : 8000;
                   nextServerRecords = (!isViewerNow && typeof window.mergePreservingRecentSaves === "function" && currentBeforeMerge.length > 0)
-                    ? window.mergePreservingRecentSaves(currentBeforeMerge, cleanServerMembers, 30000)
+                    ? window.mergePreservingRecentSaves(currentBeforeMerge, cleanServerMembers, mergeGraceMs)
                     : cleanServerMembers;
                 }
 
@@ -18420,6 +18489,9 @@ SiaraMaina Clan Council & Administration`;
                 var nextFp = typeof window.computeClanRecordsFingerprint === "function" ? window.computeClanRecordsFingerprint(nextServerRecords) : "";
                 records = nextServerRecords;
                 window.records = records;
+                if (Array.isArray(json.branches) && json.branches.length > 0 && typeof window.handleBackendBranchesSync === "function") {
+                  window.handleBackendBranchesSync(json.branches, json.branchesHash || "", false);
+                }
                 if (!prevFp || prevFp !== nextFp) {
                   try {
                     localStorage.setItem(STORAGE_KEY, JSON.stringify(records));
@@ -18434,17 +18506,25 @@ SiaraMaina Clan Council & Administration`;
                       window.refreshOpenProfileModalFromRecords();
                     }
                   } catch (pmErr) {}
+                } else {
+                  if (typeof rebuildRecordIndexes === "function" && _indexedRecordsSource !== records) {
+                    rebuildRecordIndexes();
+                  }
+                  if (typeof updateMetrics === "function") updateMetrics();
+                  if (typeof window.syncAllBranchUI === "function") window.syncAllBranchUI(false);
                 }
 
-                // If server responded before finishing its Google Sheet poll on cold start, schedule one fresh follow-up fetch
-                if (!sheetsIsAuthoritative && !(typeof window.isSheetsAutoSyncPaused === "function" && window.isSheetsAutoSyncPaused()) && !window._deferredAuthSheetRetryDone) {
-                  window._deferredAuthSheetRetryDone = true;
+                // If server responded before finishing its Google Sheet poll on cold start, schedule progressive fresh follow-up fetches until authoritative
+                var retryAttempt = Number(window._deferredAuthSheetRetryCount || 0);
+                if (!sheetsIsAuthoritative && !(typeof window.isSheetsAutoSyncPaused === "function" && window.isSheetsAutoSyncPaused()) && retryAttempt < 3) {
+                  window._deferredAuthSheetRetryCount = retryAttempt + 1;
+                  var retryDelayMs = retryAttempt === 0 ? 4500 : (retryAttempt === 1 ? 8500 : 14000);
                   setTimeout(function() {
                     window._lastMembersApiEtag = null;
                     if (typeof loadInbuiltBackendData === "function") {
                       loadInbuiltBackendData({ force: true });
                     }
-                  }, 4500);
+                  }, retryDelayMs);
                 }
 
                 // Trigger Admin/Editor Cloud Firestore <-> Live Sheet three-way reconciliation
@@ -18469,11 +18549,30 @@ SiaraMaina Clan Council & Administration`;
 
       if (notModified) {
         window._lastInbuiltLoadCompletedAt = Date.now();
+        window.records = records;
+        if (typeof rebuildRecordIndexes === "function" && _indexedRecordsSource !== records) {
+          rebuildRecordIndexes();
+        }
+        if (typeof updateMetrics === "function") updateMetrics();
         return true;
       }
 
-      // Query Cloud Firestore directly via JS SDK when server API is unavailable (e.g. static host) AND Firestore is not paused
-      if (!loadedOk && !window._firestoreSyncPaused && typeof window.cloudFirestoreFetchAllMembers === "function") {
+      // 2. Direct Google Apps Script Web App fallback FIRST when backend API is unavailable AND Sheets is active
+      //    (prevents briefly dropping to a lagging Cloud Firestore subset on transient backend hiccups)
+      if (!loadedOk && !(typeof window.isSheetsAutoSyncPaused === "function" && window.isSheetsAutoSyncPaused()) && typeof syncFromGoogleSheetUrl === "function") {
+        try {
+          await syncFromGoogleSheetUrl({ silent: true, forceFresh: true });
+          if (Array.isArray(records) && records.length > 0) {
+            loadedOk = true;
+          }
+        } catch(shErr) {
+          console.warn("[DataLoader] Google Sheet Web App direct sync fallback notice:", shErr);
+        }
+      }
+
+      var loadedOnlyFromFirestoreFallback = false;
+      // 3. Query Cloud Firestore directly via JS SDK when both server API & direct Sheet fallback failed AND Firestore is active
+      if (!loadedOk && !window._firestoreSyncPaused && !window._firestoreQuotaExhausted && typeof window.cloudFirestoreFetchAllMembers === "function") {
         try {
           var cloudMembers = await window.cloudFirestoreFetchAllMembers();
           if (Array.isArray(cloudMembers) && cloudMembers.length > 0) {
@@ -18491,9 +18590,15 @@ SiaraMaina Clan Council & Administration`;
               if (typeof records !== "undefined" && Array.isArray(records) && records.length > localFallbackCloud.length) {
                 localFallbackCloud = records;
               }
-              records = mergeServerAndLocalRecords(cleanCloudMembers, localFallbackCloud);
+              // Never wipe out already-verified live Sheet records if Firestore fallback has fewer docs
+              if (localFallbackCloud.length > cleanCloudMembers.length && window._lastLiveSheetSyncAt && typeof deduplicateClanRecords === "function") {
+                records = deduplicateClanRecords(cleanCloudMembers.concat(localFallbackCloud));
+              } else {
+                records = mergeServerAndLocalRecords(cleanCloudMembers, localFallbackCloud);
+              }
               window.records = records;
               loadedOk = true;
+              loadedOnlyFromFirestoreFallback = true;
             }
           }
         } catch(cfErr) {
@@ -18501,16 +18606,10 @@ SiaraMaina Clan Council & Administration`;
         }
       }
 
-      // 3. Direct Google Apps Script Web App fallback ONLY when backend & Firestore did not load AND Sheets is not paused
-      if (!loadedOk && !(typeof window.isSheetsAutoSyncPaused === "function" && window.isSheetsAutoSyncPaused()) && typeof syncFromGoogleSheetUrl === "function") {
-        try {
-          await syncFromGoogleSheetUrl({ silent: true, forceFresh: true });
-          if (Array.isArray(records) && records.length > 0) {
-            loadedOk = true;
-          }
-        } catch(shErr) {
-          console.warn("[DataLoader] Google Sheet Web App direct sync fallback notice:", shErr);
-        }
+      if (loadedOnlyFromFirestoreFallback && !(typeof window.isSheetsAutoSyncPaused === "function" && window.isSheetsAutoSyncPaused()) && typeof syncFromGoogleSheetUrl === "function") {
+        setTimeout(function() {
+          try { syncFromGoogleSheetUrl({ silent: true, forceFresh: true }); } catch(_) {}
+        }, 1500);
       }
 
       // 4. Fallback to direct fetch of siara-maina-clan-data.json (for standalone GitHub Pages or offline resilience)
@@ -20026,6 +20125,7 @@ SiaraMaina Clan Council & Administration`;
       _d3HierarchyCache.clear();
       _classicalTreeCache.clear();
       _recordsVersion++;
+      window._recordsVersion = _recordsVersion;
       _indexedRecordsSource = records;
       _indexedRecordsLen = Array.isArray(records) ? records.length : 0;
 
@@ -38901,9 +39001,13 @@ setVal("deathAge", ageAtDeath(draft));
       var statsPage = document.getElementById("statisticsPage");
       var workspace = document.getElementById("statisticsWorkspace");
       var wasAlreadyActive = Boolean(statsPage && statsPage.classList.contains("active"));
-      var statsSig = (typeof computeClanRecordsFingerprint === "function")
-        ? computeClanRecordsFingerprint(records || [])
-        : String((records || []).length);
+      var statRecs = (typeof getUniqueRecords === "function") ? getUniqueRecords() : (records || []);
+      var branchesSig = (typeof window.getBranchesStructureSignature === "function")
+        ? window.getBranchesStructureSignature()
+        : "";
+      var statsSig = ((typeof computeClanRecordsFingerprint === "function")
+        ? computeClanRecordsFingerprint(statRecs)
+        : String(statRecs.length)) + "|br:" + branchesSig;
 
       // During background synchronization, skip completely if Statistics is already active and data is unchanged
       if (
@@ -38953,15 +39057,15 @@ setVal("deathAge", ageAtDeath(draft));
       }
 
       var lifeStatus = {
-        Living: records.filter(function(r) { return !r.deceased; }).length,
-        Deceased: records.filter(function(r) { return r.deceased; }).length
+        Living: statRecs.filter(function(r) { return !r.deceased; }).length,
+        Deceased: statRecs.filter(function(r) { return r.deceased; }).length
       };
 
       var ancestry = {};
       if (typeof window.getOrderedGenealogyBranches === "function" && typeof window.recordBelongsToBranch === "function") {
         window.getOrderedGenealogyBranches().forEach(function(node) {
           var b = node.branch;
-          ancestry[b.name] = records.filter(function(r) {
+          ancestry[b.name] = statRecs.filter(function(r) {
             return b.id === "heritage"
               ? getMemberBranchKey(r) === "heritage"
               : window.recordBelongsToBranch(r, b.id, true);
@@ -38969,17 +39073,17 @@ setVal("deathAge", ageAtDeath(draft));
         });
       } else {
         ancestry = {
-          "Foundational Ancestry": records.filter(function(r) { return getMemberBranchKey(r) === "heritage"; }).length,
-          "Siara Branch": records.filter(function(r) { return isSiaraBranchMember(r); }).length,
-          "Maina Branch": records.filter(function(r) { return isMainaBranchMember(r); }).length,
-          "Maliti Family": records.filter(function(r) { return isMalitiBranchMember(r); }).length
+          "Foundational Ancestry": statRecs.filter(function(r) { return getMemberBranchKey(r) === "heritage"; }).length,
+          "Siara Branch": statRecs.filter(function(r) { return isSiaraBranchMember(r); }).length,
+          "Maina Branch": statRecs.filter(function(r) { return isMainaBranchMember(r); }).length,
+          "Maliti Family": statRecs.filter(function(r) { return isMalitiBranchMember(r); }).length
         };
       }
 
       var cardsHtml = `
         <article class="stat-card">
           <h3>Clan Overview</h3>
-          <p><strong>Total Recorded Members:</strong><br>${records.length}</p>
+          <p><strong>Total Recorded Members:</strong><br>${statRecs.length}</p>
           <p><strong>Foundational Ancestor:</strong><br>NGOWI I — Mkamba Aliyetokea Marangu Moye</p>
         </article>
 
@@ -40430,6 +40534,11 @@ setVal("deathAge", ageAtDeath(draft));
         mId = mId.replace(/\s+/g, "-");
       } else if (!mId && rawDetId) {
         mId = rawDetId;
+      }
+
+      // Normalize spaced CLAN IDs (e.g. "CLAN 000130" -> "CLAN-000130") so Firestore doc ID rules always pass while preserving canonical link matching
+      if (mId && /^CLAN\s+\d+$/i.test(mId)) {
+        mId = mId.replace(/\s+/g, "-").toUpperCase();
       }
 
       if (mId) {
@@ -45502,6 +45611,14 @@ document.getElementById("printModal").classList.add("open");
                       });
                     } catch(e) {}
                   });
+                  es.addEventListener("branches_changed", function(ev) {
+                    try {
+                      var p = JSON.parse(ev.data);
+                      syncListeners.forEach(function(fn) {
+                        try { fn("branches_changed", p); } catch(ex){}
+                      });
+                    } catch(e) {}
+                  });
                   es.addEventListener("ping", function(ev) {
                     try {
                       var p = JSON.parse(ev.data);
@@ -45988,6 +46105,8 @@ document.getElementById("printModal").classList.add("open");
               if (Array.isArray(event.data.records)) {
                 records = deduplicateClanRecords(event.data.records).filter(function(r) { return !delSet.has(String(r.id || r.recordId || "").trim()); });
               }
+              window.records = records;
+              if (typeof rebuildRecordIndexes === "function") rebuildRecordIndexes();
               localStorage.setItem(STORAGE_KEY, JSON.stringify(records));
               refreshActiveClanViews(false);
               if (typeof updateMetrics === "function") updateMetrics();
@@ -46007,6 +46126,10 @@ document.getElementById("printModal").classList.add("open");
               refreshActiveClanViews(false);
               if (typeof logSyncEvent === "function") {
                 logSyncEvent("⚡ Instant cross-tab sync: " + records.length + " clan records updated.");
+              }
+            } else if (event.data.type === "BRANCHES_CHANGED" && Array.isArray(event.data.branches)) {
+              if (typeof window.handleBackendBranchesSync === "function") {
+                window.handleBackendBranchesSync(event.data.branches, undefined, true);
               }
             } else if (event.data.type === "SYNC_MODE_CHANGED" && event.data.syncMode) {
               if (typeof window.applyRemoteSyncMode === "function") {
@@ -46152,6 +46275,8 @@ document.getElementById("printModal").classList.add("open");
                 return !delSet.has(rId);
               });
             }
+            window.records = records;
+            if (typeof rebuildRecordIndexes === "function") rebuildRecordIndexes();
 
             localStorage.setItem(STORAGE_KEY, JSON.stringify(records));
             localStorage.setItem(LOCAL_DATA_UPDATED_AT_KEY, payload.timestamp || new Date().toISOString());
@@ -46196,8 +46321,25 @@ document.getElementById("printModal").classList.add("open");
 
             if (incomingRecords && Array.isArray(incomingRecords)) {
               var cleanIncoming = deduplicateClanRecords(incomingRecords);
-              var mergedIncoming = (typeof window.mergePreservingRecentSaves === "function")
-                ? window.mergePreservingRecentSaves(records, cleanIncoming, 30000)
+              var isSheetOriginEvent = payload.source === "google_sheets_autosync" || payload.author === "google_sheet_webhook" || payload.author === "google_sheets_sync";
+              // Guard against a stale/cold-container non-Sheet SET broadcast temporarily shrinking an authoritative live Sheet dataset
+              if (
+                !isSheetOriginEvent &&
+                window._lastLiveSheetSyncAt &&
+                (Date.now() - Number(window._lastLiveSheetSyncAt)) < 30 * 60 * 1000 &&
+                Array.isArray(records) &&
+                cleanIncoming.length < records.length
+              ) {
+                if (typeof window.checkBackendPulse === "function") {
+                  setTimeout(function() { window.checkBackendPulse(true); }, 250);
+                }
+                return;
+              }
+              var sseMergeGraceMs = isSheetOriginEvent
+                ? ((window._profileSaveInFlight && window._profileSaveInFlight > 0) ? 4000 : 0)
+                : 8000;
+              var mergedIncoming = (sseMergeGraceMs > 0 && typeof window.mergePreservingRecentSaves === "function")
+                ? window.mergePreservingRecentSaves(records, cleanIncoming, sseMergeGraceMs)
                 : cleanIncoming;
               var hasRealChange = (typeof hasRecordsGenuinelyChanged === "function")
                 ? hasRecordsGenuinelyChanged(records, mergedIncoming)
@@ -46232,6 +46374,12 @@ document.getElementById("printModal").classList.add("open");
               }
             }
           }
+        } else if (event === "branches_changed" && payload) {
+          if (Array.isArray(payload.branches) && typeof window.handleBackendBranchesSync === "function") {
+            window.handleBackendBranchesSync(payload.branches, payload.branchesHash || "", payload.action === "BRANCH_DELETED");
+          } else if (typeof window.loadBranchesFromBackend === "function") {
+            window.loadBranchesFromBackend();
+          }
         } else if (event === "sync_pulse" && payload) {
           if (payload.action === "MEMBER_DELETED" || payload.action === "PERMANENT_DELETION" || payload.action === "BATCH_DELETED") {
             var pIds = Array.isArray(payload.deletedIds) ? payload.deletedIds : (payload.id ? [payload.id] : []);
@@ -46243,6 +46391,8 @@ document.getElementById("printModal").classList.add("open");
               });
               var pSet = new Set(pIds.map(function(s) { return String(s).trim(); }));
               records = (records || []).filter(function(r) { return r && !pSet.has(String(r.id || r.recordId || "").trim()); });
+              window.records = records;
+              if (typeof rebuildRecordIndexes === "function") rebuildRecordIndexes();
               localStorage.setItem(STORAGE_KEY, JSON.stringify(records));
               if (typeof refreshActiveClanViews === "function") refreshActiveClanViews(false, false);
               if (typeof updateMetrics === "function") updateMetrics();
@@ -46284,8 +46434,8 @@ document.getElementById("printModal").classList.add("open");
         if (_isPulseExecuting || document.visibilityState === "hidden") return;
         if (window._profileSaveInFlight && window._profileSaveInFlight > 0) return;
         var now = Date.now();
-        // Throttle focus/visibility triggers to at most once every 20 seconds
-        if (fromFocusEvent && (now - _lastPulseRunAt) < 20000) return;
+        // Throttle focus/visibility triggers to at most once every 1.5s so returning from Google Sheets updates immediately
+        if (fromFocusEvent && (now - _lastPulseRunAt) < 1500) return;
         _isPulseExecuting = true;
         _lastPulseRunAt = now;
 
@@ -46329,7 +46479,7 @@ document.getElementById("printModal").classList.add("open");
             var knownHash = String(window._lastKnownPulseHash || "");
             var hashChanged = Boolean(incomingHash && knownHash && incomingHash !== knownHash);
             var serverCountChanged = Boolean(typeof pulse.count === "number" && _lastKnownRecordCount > 0 && pulse.count !== _lastKnownRecordCount);
-            var localLoadedRecently = Boolean(window._lastInbuiltLoadCompletedAt && (Date.now() - window._lastInbuiltLoadCompletedAt) < 15000);
+            var localLoadedRecently = Boolean(window._lastInbuiltLoadCompletedAt && (Date.now() - window._lastInbuiltLoadCompletedAt) < 4000);
             var recentDirectSheetSync = Boolean(window._lastLiveSheetSyncAt && (Date.now() - window._lastLiveSheetSyncAt) < 30000);
             var ignoreStalePulseDowngrade = Boolean(recentDirectSheetSync && !pulse.authoritativeSheetSync && Array.isArray(records) && typeof pulse.count === "number" && pulse.count < records.length);
             var localCountMismatch = Boolean(!localLoadedRecently && !ignoreStalePulseDowngrade && typeof pulse.count === "number" && pulse.count > 0 && Array.isArray(records) && records.length !== pulse.count);
@@ -46341,6 +46491,15 @@ document.getElementById("printModal").classList.add("open");
             if (!ignoreStalePulseDowngrade) {
               if (incomingHash) window._lastKnownPulseHash = incomingHash;
               _lastKnownRecordCount = pulse.count || 0;
+            }
+            var incomingBranchesHash = String(pulse.branchesHash || "");
+            var knownBranchesHash = String(window._lastKnownBranchesHash || "");
+            var localBranchCount = typeof window.getAllGenealogyBranches === "function" ? window.getAllGenealogyBranches().length : 0;
+            var branchCountMismatch = Boolean(typeof pulse.branchesCount === "number" && pulse.branchesCount > 0 && pulse.branchesCount !== localBranchCount);
+            if ((incomingBranchesHash && incomingBranchesHash !== knownBranchesHash) || branchCountMismatch) {
+              if (typeof window.loadBranchesFromBackend === "function") {
+                window.loadBranchesFromBackend().catch(function() {});
+              }
             }
           }
           if (typeof window.flushBrowserUnsyncedMembersToDatabases === "function") {
@@ -46364,9 +46523,9 @@ document.getElementById("printModal").classList.add("open");
         }
         // True zero-CPU idle mode when tab/PWA window is hidden or minimized
         if (document.visibilityState === "hidden") return;
-        // Realtime SSE + Firestore onSnapshot deliver live events; tighten safety-net pulse when Firestore is paused or stream is disconnected
+        // Fast, low-data (~200 bytes, 0 Firestore reads) visible-tab pulse so Google Sheets edits & deletions appear rapidly across all remote browsers
         var streamHealthy = isRealtimeStreamHealthy();
-        var nextMs = streamHealthy ? 90000 : (window._firestoreSyncPaused ? 20000 : 35000);
+        var nextMs = streamHealthy ? 8000 : 5000;
         _adaptivePulseTimer = setTimeout(function() {
           _adaptivePulseTimer = null;
           if (document.visibilityState === "hidden") return;
@@ -48662,11 +48821,11 @@ document.getElementById("printModal").classList.add("open");
       if (window._isSyncingFromSheet || (window._profileSaveInFlight && window._profileSaveInFlight > 0)) {
         return;
       }
-      if (!forceFresh && Date.now() - (window._lastLocalUserMutationTime || 0) < 15000) {
+      if (!forceFresh && Date.now() - (window._lastLocalUserMutationTime || 0) < 5000) {
         return;
       }
-      // If SSE/WS stream to live backend is connected and recently loaded data, avoid duplicate direct Sheet reads
-      if (!forceFresh && isStreamConnectedNow() && window._lastInbuiltLoadCompletedAt && (Date.now() - Number(window._lastInbuiltLoadCompletedAt)) < 40000) {
+      // If SSE/WS stream to live backend is connected and very recently loaded data, avoid duplicate direct Sheet reads
+      if (!forceFresh && isStreamConnectedNow() && window._lastInbuiltLoadCompletedAt && (Date.now() - Number(window._lastInbuiltLoadCompletedAt)) < 6000) {
         return;
       }
       var url = (typeof getGoogleWebAppUrl === "function" ? getGoogleWebAppUrl() : "") || localStorage.getItem("siara_google_sheet_url") || localStorage.getItem("siara_google_webapp_url") || (window.SIARA_DEFAULT_GOOGLE_SHEET_URL || "https://script.google.com/macros/s/AKfycbyLlYZ3pw4-5ENtn_wf6tInqNRAPmHCdDmzJx40g2hUPNVyK3XOcleP9_MaGqktg6V2/exec");
@@ -48680,7 +48839,7 @@ document.getElementById("printModal").classList.add("open");
 
     function triggerThrottledFocusSync() {
       var now = Date.now();
-      if (now - lastFocusSheetSyncMs < 15000) return;
+      if (now - lastFocusSheetSyncMs < 2500) return;
       lastFocusSheetSyncMs = now;
       doSilentSync(false);
     }
@@ -48695,8 +48854,8 @@ document.getElementById("printModal").classList.add("open");
       }, 2500);
     }
 
-    // Background Sheets safety-net sync (25s when Firestore is paused & stream offline, 45s otherwise)
-    var sheetPollMs = (window._firestoreSyncPaused && !isStreamConnectedNow()) ? 25000 : 45000;
+    // Background Sheets safety-net sync (8s when Firestore is paused & stream offline, 12s otherwise)
+    var sheetPollMs = (window._firestoreSyncPaused && !isStreamConnectedNow()) ? 8000 : 12000;
     window._sheetsAutoSyncTimer = setInterval(function() { doSilentSync(false); }, sheetPollMs);
 
     if (!window._sheetsFocusListenersBound) {
@@ -48778,31 +48937,35 @@ document.getElementById("printModal").classList.add("open");
         localStorage.setItem("siara_google_drive_folder_id", defaultFolder);
       }
 
-      // Query server backend for dynamically updated spreadsheet config ONLY when signed in as Admin or Editor
+      // Query server backend for dynamically updated spreadsheet config in background (non-blocking so /api/members loads immediately on boot)
       var canFetchSheetConfig = (typeof canCurrentUserAddMembers === "function") && canCurrentUserAddMembers();
       if (canFetchSheetConfig) {
-        var cfgHeaders = (typeof getAuthApiHeaders === "function") ? await getAuthApiHeaders(false) : {};
-        var cfgRes = await fetch(getBackendApiUrl("/api/sheets/config"), { headers: cfgHeaders });
-        if (cfgRes.ok) {
-          var cfgData = await cfgRes.json();
-          if (cfgData && cfgData.sheetUrl) {
-            localStorage.setItem("siara_google_sheet_direct_url", cfgData.sheetUrl);
-            window.SIARA_DEFAULT_SPREADSHEET_URL = cfgData.sheetUrl;
-          } else if (cfgData && cfgData.spreadsheetId && !cfgData.spreadsheetId.includes("macros/s")) {
-            var sUrl = "https://docs.google.com/spreadsheets/d/" + cfgData.spreadsheetId + "/edit";
-            localStorage.setItem("siara_google_sheet_direct_url", sUrl);
-            window.SIARA_DEFAULT_SPREADSHEET_URL = sUrl;
-          }
-          if (cfgData && cfgData.url) {
-            localStorage.setItem("siara_google_sheet_url", cfgData.url);
-            localStorage.setItem("siara_google_webapp_url", cfgData.url);
-            window.SIARA_DEFAULT_GOOGLE_SHEET_URL = cfgData.url;
-          }
-          if (cfgData && cfgData.folderId) {
-            localStorage.setItem("siara_google_drive_folder_id", cfgData.folderId);
-            window.SIARA_DEFAULT_DRIVE_FOLDER_ID = cfgData.folderId;
-          }
-        }
+        (async function() {
+          try {
+            var cfgHeaders = (typeof getAuthApiHeaders === "function") ? await getAuthApiHeaders(false) : {};
+            var cfgRes = await fetch(getBackendApiUrl("/api/sheets/config"), { headers: cfgHeaders });
+            if (cfgRes.ok) {
+              var cfgData = await cfgRes.json();
+              if (cfgData && cfgData.sheetUrl) {
+                localStorage.setItem("siara_google_sheet_direct_url", cfgData.sheetUrl);
+                window.SIARA_DEFAULT_SPREADSHEET_URL = cfgData.sheetUrl;
+              } else if (cfgData && cfgData.spreadsheetId && !cfgData.spreadsheetId.includes("macros/s")) {
+                var sUrl = "https://docs.google.com/spreadsheets/d/" + cfgData.spreadsheetId + "/edit";
+                localStorage.setItem("siara_google_sheet_direct_url", sUrl);
+                window.SIARA_DEFAULT_SPREADSHEET_URL = sUrl;
+              }
+              if (cfgData && cfgData.url) {
+                localStorage.setItem("siara_google_sheet_url", cfgData.url);
+                localStorage.setItem("siara_google_webapp_url", cfgData.url);
+                window.SIARA_DEFAULT_GOOGLE_SHEET_URL = cfgData.url;
+              }
+              if (cfgData && cfgData.folderId) {
+                localStorage.setItem("siara_google_drive_folder_id", cfgData.folderId);
+                window.SIARA_DEFAULT_DRIVE_FOLDER_ID = cfgData.folderId;
+              }
+            }
+          } catch(_cfgBgErr) {}
+        })();
       }
     } catch(cErr) {
       console.warn("[Sheets Pre-Config] Notice:", cErr);
@@ -48860,17 +49023,15 @@ document.getElementById("printModal").classList.add("open");
             localStorage.setItem("siara_user_session", JSON.stringify(currentUser));
             if (typeof updateUIAuthState === "function") updateUIAuthState(currentUser);
             if (String(currentUser.role || "").toLowerCase() === "admin") {
-              try {
-                var gTokenRes = await fetch(getBackendApiUrl("/api/github/token"), {
-                  headers: { "Authorization": "Bearer " + token }
-                });
-                if (gTokenRes.ok) {
-                  var gData = await gTokenRes.json();
-                  if (gData.token && (gData.token.startsWith("github_pat_") || gData.token.startsWith("ghp_"))) {
-                    localStorage.setItem("github_token", gData.token);
-                  }
+              fetch(getBackendApiUrl("/api/github/token"), {
+                headers: { "Authorization": "Bearer " + token }
+              }).then(function(gTokenRes) {
+                return gTokenRes && gTokenRes.ok ? gTokenRes.json() : null;
+              }).then(function(gData) {
+                if (gData && gData.token && (gData.token.startsWith("github_pat_") || gData.token.startsWith("ghp_"))) {
+                  localStorage.setItem("github_token", gData.token);
                 }
-              } catch(e) {}
+              }).catch(function() {});
             }
           }
         } else if (meRes.status === 401) {

@@ -177,13 +177,66 @@
       updatedAt: raw.updatedAt ? String(raw.updatedAt).slice(0, 64) : void 0
     };
   }
-  function mergeBranchesWithCore(incoming) {
+  var DELETED_BRANCHES_STORAGE_KEY = "siara_genealogy_deleted_branches_v1";
+  function getLocalDeletedBranchIds() {
+    try {
+      const raw = localStorage.getItem(DELETED_BRANCHES_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === "object") return parsed;
+      }
+    } catch {
+    }
+    return {};
+  }
+  function markLocalBranchDeleted(branchId) {
+    const id = slugifyBranchId(branchId);
+    if (!id || CORE_IDS.has(id)) return;
+    try {
+      const map = getLocalDeletedBranchIds();
+      map[id] = Date.now();
+      localStorage.setItem(DELETED_BRANCHES_STORAGE_KEY, JSON.stringify(map));
+    } catch {
+    }
+  }
+  function unmarkLocalBranchDeleted(branchId) {
+    const id = slugifyBranchId(branchId);
+    if (!id) return;
+    try {
+      const map = getLocalDeletedBranchIds();
+      if (map[id]) {
+        delete map[id];
+        localStorage.setItem(DELETED_BRANCHES_STORAGE_KEY, JSON.stringify(map));
+      }
+    } catch {
+    }
+  }
+  function mergeBranchesWithCore(incoming, existingBase) {
     const byId = /* @__PURE__ */ new Map();
+    const deletedMap = getLocalDeletedBranchIds();
     CORE_GENEALOGY_BRANCHES.forEach((b) => byId.set(b.id, { ...b }));
+    (Array.isArray(existingBase) ? existingBase : []).forEach((item) => {
+      const norm = normalizeBranchDoc(item);
+      if (!norm || norm.active === false) return;
+      const delTs = deletedMap[norm.id] || 0;
+      const inTs = norm.updatedAt ? Date.parse(norm.updatedAt) || 0 : 0;
+      if (delTs && (!inTs || inTs <= delTs)) return;
+      byId.set(norm.id, norm);
+    });
     (Array.isArray(incoming) ? incoming : []).forEach((item) => {
       const norm = normalizeBranchDoc(item);
-      if (norm && norm.active !== false) {
+      if (!norm || norm.active === false) return;
+      const delTs = deletedMap[norm.id] || 0;
+      const inTs = norm.updatedAt ? Date.parse(norm.updatedAt) || 0 : 0;
+      if (delTs && (!inTs || inTs <= delTs)) return;
+      const prev = byId.get(norm.id);
+      if (!prev) {
         byId.set(norm.id, norm);
+      } else {
+        const prevTs = prev.updatedAt ? Date.parse(prev.updatedAt) || 0 : 0;
+        if (inTs >= prevTs || !prev.updatedAt && norm.updatedAt || !prev.rootAncestorId && norm.rootAncestorId) {
+          byId.set(norm.id, norm);
+        }
       }
     });
     return Array.from(byId.values()).sort((a, b) => {
@@ -209,6 +262,20 @@
     } catch {
     }
     return mergeBranchesWithCore([]);
+  }
+  function getBranchesStructureSignature() {
+    return getAllBranches().map(
+      (b) => [
+        b.id,
+        b.name,
+        b.parentBranchId || "",
+        b.color || "",
+        b.rootAncestorId || "",
+        b.tier || "",
+        b.foundingEra || "",
+        b.sortOrder ?? 100
+      ].join(":")
+    ).join("|");
   }
   function canManageBranchStructure() {
     const u = typeof w.currentUser !== "undefined" ? w.currentUser : null;
@@ -314,13 +381,341 @@
     }
     return Number(rec.generation) || 0;
   }
+  function normalizeIdKey(val) {
+    return String(val ?? "").trim().replace(/\s+/g, "-").toLowerCase();
+  }
+  function normalizeNameText(val) {
+    return String(val ?? "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[.,;:'"`()\[\]]+/g, " ").replace(/^(?:mzee|dr|prof|rev|fr|sr|eng|hon|chief|mr|mrs|ms|miss|mama|baba)\s+/i, "").trim().replace(/\s+/g, " ").toLowerCase();
+  }
+  function extractAncestorQueryFromBranch(branch) {
+    const cleanText = (raw) => normalizeNameText(raw).replace(/\b(?:house|family|branch|sub-branch|subbranch|lineage|clan|descendants|household|section|line|of|the)\b/g, " ").replace(/\s+/g, " ").trim();
+    const fromName = cleanText(branch.name || "");
+    if (fromName && fromName.length >= 3) return fromName;
+    const fromId = cleanText(String(branch.id || "").replace(/[-_]+/g, " "));
+    return fromId;
+  }
+  var _cachedLineageIndex = null;
+  function computeRecordsLineageSig(recs) {
+    const len = recs.length;
+    let linkCount = 0;
+    let branchHash = 0;
+    for (let i = 0; i < len; i++) {
+      const r = recs[i];
+      if (!r) continue;
+      if (r.fatherId) linkCount++;
+      if (r.motherId) linkCount++;
+      if (r.spouseId) linkCount++;
+      const bt = String(r.branchType || r.familyClan || "");
+      for (let c = 0; c < bt.length; c++) {
+        branchHash = branchHash * 31 + bt.charCodeAt(c) | 0;
+      }
+    }
+    const firstId = len > 0 && recs[0] ? String(recs[0].id || recs[0].recordId || "") : "";
+    const lastId = len > 0 && recs[len - 1] ? String(recs[len - 1].id || recs[len - 1].recordId || "") : "";
+    const bSig = getBranchesStructureSignature();
+    return `${len}|${w._recordsVersion || 0}|${linkCount}|${branchHash}|${firstId}|${lastId}|${bSig}`;
+  }
+  function getBranchLineageIndex() {
+    const recs = getRecordsArray();
+    const sig = computeRecordsLineageSig(recs);
+    if (_cachedLineageIndex && _cachedLineageIndex.sig === sig) {
+      return _cachedLineageIndex;
+    }
+    const byId = /* @__PURE__ */ new Map();
+    const childrenByParent = /* @__PURE__ */ new Map();
+    const parentsByChild = /* @__PURE__ */ new Map();
+    const spousesByMember = /* @__PURE__ */ new Map();
+    const addToSetMap = (map, key, val) => {
+      if (!key || !val || key === val) return;
+      let s = map.get(key);
+      if (!s) {
+        s = /* @__PURE__ */ new Set();
+        map.set(key, s);
+      }
+      s.add(val);
+    };
+    for (let i = 0; i < recs.length; i++) {
+      const r = recs[i];
+      if (!r) continue;
+      const canonId = String(r.id || r.recordId || "").trim();
+      if (!canonId) continue;
+      byId.set(canonId, r);
+      byId.set(canonId.toLowerCase(), r);
+      const normSelf = normalizeIdKey(canonId);
+      if (normSelf && !byId.has(normSelf)) byId.set(normSelf, r);
+      if (r.recordId) {
+        const rid = String(r.recordId).trim();
+        if (rid) {
+          if (!byId.has(rid)) byId.set(rid, r);
+          const normRid = normalizeIdKey(rid);
+          if (normRid && !byId.has(normRid)) byId.set(normRid, r);
+        }
+      }
+    }
+    const resolveCanonicalRec = (ref) => {
+      const raw = String(ref ?? "").trim();
+      if (!raw) return null;
+      const direct = byId.get(raw) || byId.get(raw.toLowerCase()) || byId.get(normalizeIdKey(raw));
+      if (direct) return direct;
+      const bracket = raw.match(/\[([^\]]+)\]/);
+      if (bracket && bracket[1]) {
+        const inner = bracket[1].trim();
+        const innerHit = byId.get(inner) || byId.get(inner.toLowerCase()) || byId.get(normalizeIdKey(inner));
+        if (innerHit) return innerHit;
+      }
+      if (typeof w.findRecord === "function") {
+        try {
+          const found = w.findRecord(raw);
+          if (found) return found;
+        } catch {
+        }
+      }
+      return null;
+    };
+    for (let i = 0; i < recs.length; i++) {
+      const r = recs[i];
+      if (!r) continue;
+      const childId = String(r.id || r.recordId || "").trim();
+      if (!childId) continue;
+      const fatherRec = resolveCanonicalRec(r.fatherId);
+      const motherRec = resolveCanonicalRec(r.motherId);
+      const spouseRec = resolveCanonicalRec(r.spouseId);
+      const fId = fatherRec ? String(fatherRec.id || fatherRec.recordId || "").trim() : "";
+      const mId = motherRec ? String(motherRec.id || motherRec.recordId || "").trim() : "";
+      const sId = spouseRec ? String(spouseRec.id || spouseRec.recordId || "").trim() : "";
+      parentsByChild.set(childId, { fatherId: fId, motherId: mId });
+      if (fId && fId !== childId) addToSetMap(childrenByParent, fId, childId);
+      if (mId && mId !== childId) addToSetMap(childrenByParent, mId, childId);
+      if (sId && sId !== childId) {
+        addToSetMap(spousesByMember, childId, sId);
+        addToSetMap(spousesByMember, sId, childId);
+      }
+      if (fId && mId && fId !== mId) {
+        addToSetMap(spousesByMember, fId, mId);
+        addToSetMap(spousesByMember, mId, fId);
+      }
+    }
+    _cachedLineageIndex = {
+      sig,
+      records: recs,
+      byId,
+      childrenByParent,
+      parentsByChild,
+      spousesByMember,
+      rootAncestorCache: /* @__PURE__ */ new Map(),
+      rootHouseSetCache: /* @__PURE__ */ new Map(),
+      branchMemberSetCache: /* @__PURE__ */ new Map()
+    };
+    return _cachedLineageIndex;
+  }
   function findRecordSafe(id) {
     if (!id) return null;
+    const idx = getBranchLineageIndex();
+    const raw = String(id).trim();
+    const hit = idx.byId.get(raw) || idx.byId.get(raw.toLowerCase()) || idx.byId.get(normalizeIdKey(raw));
+    if (hit) return hit;
     if (typeof w.findRecord === "function") {
-      const found = w.findRecord(id);
+      const found = w.findRecord(raw);
       if (found) return found;
     }
-    return getRecordsArray().find((r) => r && (r.id === id || r.recordId === id)) || null;
+    return idx.records.find((r) => r && (r.id === raw || r.recordId === raw)) || null;
+  }
+  function resolveBranchRootAncestor(branch) {
+    if (!branch) return null;
+    const idx = getBranchLineageIndex();
+    const cacheKey = `${branch.id}::${branch.rootAncestorId || ""}::${branch.name || ""}`;
+    if (idx.rootAncestorCache.has(cacheKey)) {
+      return idx.rootAncestorCache.get(cacheKey) || null;
+    }
+    if (branch.rootAncestorId) {
+      const direct = findRecordSafe(branch.rootAncestorId);
+      if (direct) {
+        idx.rootAncestorCache.set(cacheKey, direct);
+        return direct;
+      }
+    }
+    if (!branch.isCore && idx.records.length > 0) {
+      const query = extractAncestorQueryFromBranch(branch);
+      if (query) {
+        const qTokens = query.split(/\s+/).filter((t) => t.length >= 2);
+        const pickEarliest = (cands) => {
+          if (cands.length === 0) return null;
+          if (cands.length === 1) return cands[0];
+          return cands.slice().sort((a, b) => {
+            const ga = getRecordGeneration(a) || 999;
+            const gb = getRecordGeneration(b) || 999;
+            if (ga !== gb) return ga - gb;
+            const ca = idx.childrenByParent.get(String(a.id || a.recordId || ""))?.size || 0;
+            const cb = idx.childrenByParent.get(String(b.id || b.recordId || ""))?.size || 0;
+            return cb - ca;
+          })[0];
+        };
+        const exactFull = idx.records.filter((r) => {
+          const fn = normalizeNameText(r.firstName);
+          const mn = normalizeNameText(r.middleName);
+          const ln = normalizeNameText(r.lastName);
+          const full3 = [fn, mn, ln].filter(Boolean).join(" ");
+          const alt = normalizeNameText(getRecordFullName(r));
+          return full3 && full3 === query || alt && alt === query;
+        });
+        const hit1 = pickEarliest(exactFull);
+        if (hit1) {
+          idx.rootAncestorCache.set(cacheKey, hit1);
+          return hit1;
+        }
+        if (qTokens.length >= 2) {
+          const exact2 = idx.records.filter((r) => {
+            const fn = normalizeNameText(r.firstName);
+            const mn = normalizeNameText(r.middleName);
+            const ln = normalizeNameText(r.lastName);
+            const fl = [fn, ln].filter(Boolean).join(" ");
+            const fm = [fn, mn].filter(Boolean).join(" ");
+            return fl && fl === query || fm && fm === query;
+          });
+          const hit2 = pickEarliest(exact2);
+          if (hit2) {
+            idx.rootAncestorCache.set(cacheKey, hit2);
+            return hit2;
+          }
+          const tokenHits = idx.records.filter((r) => {
+            const toks = normalizeNameText(getRecordFullName(r)).split(/\s+/).filter(Boolean);
+            return qTokens.every((qt) => toks.includes(qt));
+          });
+          const hit3 = pickEarliest(tokenHits);
+          if (hit3) {
+            idx.rootAncestorCache.set(cacheKey, hit3);
+            return hit3;
+          }
+        }
+      }
+    }
+    idx.rootAncestorCache.set(cacheKey, null);
+    return null;
+  }
+  function getRootHouseMemberIdSet(rootRec, idx) {
+    const rootId = String(rootRec?.id || rootRec?.recordId || "").trim();
+    if (!rootId) return /* @__PURE__ */ new Set();
+    const cached = idx.rootHouseSetCache.get(rootId);
+    if (cached) return cached;
+    const houseIds = /* @__PURE__ */ new Set();
+    const descendantIds = /* @__PURE__ */ new Set();
+    const queue = [];
+    houseIds.add(rootId);
+    descendantIds.add(rootId);
+    queue.push(rootId);
+    const rootSpouses = idx.spousesByMember.get(rootId);
+    if (rootSpouses) {
+      rootSpouses.forEach((spId) => {
+        houseIds.add(spId);
+        const spChildren = idx.childrenByParent.get(spId);
+        if (spChildren) {
+          spChildren.forEach((childId) => {
+            const pInfo = idx.parentsByChild.get(childId);
+            const otherParent = pInfo && pInfo.fatherId === spId ? pInfo.motherId : pInfo && pInfo.motherId === spId ? pInfo.fatherId : "";
+            if (!otherParent || otherParent === rootId) {
+              if (!descendantIds.has(childId)) {
+                descendantIds.add(childId);
+                houseIds.add(childId);
+                queue.push(childId);
+              }
+            }
+          });
+        }
+      });
+    }
+    let head = 0;
+    while (head < queue.length) {
+      const curId = queue[head++];
+      const kids = idx.childrenByParent.get(curId);
+      if (kids) {
+        kids.forEach((kidId) => {
+          if (!descendantIds.has(kidId)) {
+            descendantIds.add(kidId);
+            houseIds.add(kidId);
+            queue.push(kidId);
+          }
+        });
+      }
+    }
+    descendantIds.forEach((dId) => {
+      const sp = idx.spousesByMember.get(dId);
+      if (sp) {
+        sp.forEach((spId) => houseIds.add(spId));
+      }
+    });
+    idx.rootHouseSetCache.set(rootId, houseIds);
+    return houseIds;
+  }
+  function getBranchMemberIdSet(branchId, includeSubBranches = true) {
+    const targetId = slugifyBranchId(branchId);
+    if (!targetId) return /* @__PURE__ */ new Set();
+    const idx = getBranchLineageIndex();
+    const cacheKey = `${targetId}::${includeSubBranches ? "1" : "0"}`;
+    const cached = idx.branchMemberSetCache.get(cacheKey);
+    if (cached) return cached;
+    const memberIds = /* @__PURE__ */ new Set();
+    const branch = getBranchById(targetId);
+    const targetNameLower = branch ? branch.name.toLowerCase() : "";
+    if (branch) {
+      const rootRec = resolveBranchRootAncestor(branch);
+      if (rootRec) {
+        const rootHouse = getRootHouseMemberIdSet(rootRec, idx);
+        rootHouse.forEach((id) => memberIds.add(id));
+      }
+    }
+    for (let i = 0; i < idx.records.length; i++) {
+      const r = idx.records[i];
+      if (!r) continue;
+      const rId = String(r.id || r.recordId || "").trim();
+      if (!rId) continue;
+      if (memberIds.has(rId)) continue;
+      const raw = String(r.branchType || r.familyClan || r["Family Clan"] || "").trim();
+      const rawSlug = slugifyBranchId(raw);
+      if (rawSlug === targetId || targetNameLower && raw.toLowerCase() === targetNameLower) {
+        memberIds.add(rId);
+        continue;
+      }
+      if (targetId === "siara" && typeof w.isSiaraBranchMember === "function" && w.isSiaraBranchMember(r)) {
+        memberIds.add(rId);
+        continue;
+      }
+      if (targetId === "maina" && typeof w.isMainaBranchMember === "function" && w.isMainaBranchMember(r)) {
+        memberIds.add(rId);
+        continue;
+      }
+      if (targetId === "maliti" && typeof w.isMalitiBranchMember === "function" && w.isMalitiBranchMember(r)) {
+        memberIds.add(rId);
+        continue;
+      }
+      if (targetId === "masaki" && typeof w.isMasakiBranchMember === "function" && w.isMasakiBranchMember(r)) {
+        memberIds.add(rId);
+        continue;
+      }
+      if (branch && branch.rootAncestorId) {
+        if (rId === branch.rootAncestorId || normalizeIdKey(rId) === normalizeIdKey(branch.rootAncestorId)) {
+          memberIds.add(rId);
+          continue;
+        }
+        if (typeof w.ancestorMap === "function") {
+          const aMap = w.ancestorMap(rId);
+          if (aMap && aMap[branch.rootAncestorId] !== void 0) {
+            memberIds.add(rId);
+            continue;
+          }
+        }
+      }
+    }
+    if (includeSubBranches) {
+      const node = getOrderedBranches().find((n) => n.branch.id === targetId);
+      if (node && node.descendantIds.length > 0) {
+        for (const descId of node.descendantIds) {
+          const subSet = getBranchMemberIdSet(descId, false);
+          subSet.forEach((id) => memberIds.add(id));
+        }
+      }
+    }
+    idx.branchMemberSetCache.set(cacheKey, memberIds);
+    return memberIds;
   }
   function isRecordDeceased(rec) {
     return Boolean(rec && (rec.deceased === true || rec.deceased === "true" || rec.dod && String(rec.dod).trim() !== ""));
@@ -340,13 +735,17 @@
       const matchedByName = all.find((b) => !b.isCore && b.name.toLowerCase() === rawLower);
       if (matchedByName) return matchedByName.id;
     }
-    const customWithRoot = getOrderedBranches().filter((n) => !n.branch.isCore && n.branch.rootAncestorId).sort((a, b) => b.depth - a.depth);
-    if (customWithRoot.length > 0) {
-      const aMap = typeof w.ancestorMap === "function" ? w.ancestorMap(record.id) : {};
-      for (const node of customWithRoot) {
-        const rootRef = node.branch.rootAncestorId;
-        if (record.id === rootRef || aMap && aMap[rootRef] !== void 0) {
-          return node.branch.id;
+    const customNodes = getOrderedBranches().filter((n) => !n.branch.isCore).sort((a, b) => b.depth - a.depth);
+    const recId = String(record.id || record.recordId || "").trim();
+    if (customNodes.length > 0 && recId) {
+      const idx = getBranchLineageIndex();
+      for (const node of customNodes) {
+        const rootRec = resolveBranchRootAncestor(node.branch);
+        if (rootRec) {
+          const houseSet = getRootHouseMemberIdSet(rootRec, idx);
+          if (houseSet.has(recId)) {
+            return node.branch.id;
+          }
         }
       }
     }
@@ -372,35 +771,16 @@
     if (!record || !branchId) return false;
     const targetId = slugifyBranchId(branchId);
     if (!targetId) return false;
+    const recId = String(record.id || record.recordId || "").trim();
+    if (recId) {
+      const memberSet = getBranchMemberIdSet(targetId, includeSubBranches);
+      if (memberSet.has(recId)) return true;
+    }
     const directKey = resolveBranchKeyForRecord(record);
     if (directKey === targetId) return true;
-    const rawSlug = slugifyBranchId(String(record.branchType || record.familyClan || ""));
-    if (rawSlug === targetId) return true;
-    if (targetId === "siara" && typeof w.isSiaraBranchMember === "function" && w.isSiaraBranchMember(record)) return true;
-    if (targetId === "maina" && typeof w.isMainaBranchMember === "function" && w.isMainaBranchMember(record)) return true;
-    if (targetId === "maliti" && typeof w.isMalitiBranchMember === "function" && w.isMalitiBranchMember(record)) return true;
-    if (targetId === "masaki" && typeof w.isMasakiBranchMember === "function" && w.isMasakiBranchMember(record)) return true;
-    const branch = getBranchById(targetId);
-    if (branch && branch.rootAncestorId) {
-      if (record.id === branch.rootAncestorId) return true;
-      const aMap = typeof w.ancestorMap === "function" ? w.ancestorMap(record.id) : {};
-      if (aMap && aMap[branch.rootAncestorId] !== void 0) return true;
-    }
     if (includeSubBranches) {
       const node = getOrderedBranches().find((n) => n.branch.id === targetId);
-      if (node && node.descendantIds.length > 0) {
-        if (node.descendantIds.includes(directKey) || node.descendantIds.includes(rawSlug)) {
-          return true;
-        }
-        for (const descId of node.descendantIds) {
-          const descBranch = getBranchById(descId);
-          if (descBranch && descBranch.rootAncestorId) {
-            if (record.id === descBranch.rootAncestorId) return true;
-            const aMap = typeof w.ancestorMap === "function" ? w.ancestorMap(record.id) : {};
-            if (aMap && aMap[descBranch.rootAncestorId] !== void 0) return true;
-          }
-        }
-      }
+      if (node && node.descendantIds.includes(directKey)) return true;
     }
     return false;
   }
@@ -408,7 +788,11 @@
     const allRecs = getRecordsArray();
     const branch = getBranchById(branchId);
     const directMembers = allRecs.filter((r) => resolveBranchKeyForRecord(r) === branchId);
-    const lineageMembers = allRecs.filter((r) => recordBelongsToBranch(r, branchId, true));
+    const lineageSet = getBranchMemberIdSet(branchId, true);
+    const lineageMembers = allRecs.filter((r) => {
+      const rId = String(r?.id || r?.recordId || "").trim();
+      return rId && lineageSet.has(rId) || recordBelongsToBranch(r, branchId, true);
+    });
     const living = lineageMembers.filter((r) => !isRecordDeceased(r)).length;
     const deceased = lineageMembers.length - living;
     const genCounts = /* @__PURE__ */ new Map();
@@ -420,7 +804,7 @@
       if (minGen === null || g < minGen) minGen = g;
       if (maxGen === null || g > maxGen) maxGen = g;
     });
-    const rootAncestor = branch && branch.rootAncestorId ? findRecordSafe(branch.rootAncestorId) : null;
+    const rootAncestor = branch ? resolveBranchRootAncestor(branch) : null;
     return {
       directMembers,
       lineageMembers,
@@ -578,6 +962,7 @@
         btn.type = "button";
         btn.className = "metric-button";
         btn.setAttribute("data-dynamic-branch-metric", "true");
+        btn.setAttribute("data-branch-id", branch.id);
         btn.onclick = () => {
           if (typeof w.showCatalogue === "function") w.showCatalogue(branch.id);
         };
@@ -587,15 +972,33 @@
     }
   }
   var _lastSyncedBranchUiSig = "";
-  function syncAllBranchUI(force) {
-    var recList = Array.isArray(w.records) ? w.records : [];
-    var page = document.getElementById("branchesPage");
-    var isPageActive = Boolean(page && page.classList.contains("active"));
-    var branchSig = (branchStore || []).map(function(b) {
-      return [b.id, b.name, b.parentBranchId || "", b.color || "", b.rootAncestorId || "", b.tier || "", b.foundingEra || ""].join(":");
-    }).join("|") + "|rc:" + recList.length + "|rv:" + (w._recordsVersion || 0);
-
-    if (force || _lastSyncedBranchUiSig !== branchSig) {
+  function syncAllBranchUI(force = false) {
+    const recList = getRecordsArray();
+    const page = document.getElementById("branchesPage");
+    const isPageActive = Boolean(page && page.classList.contains("active"));
+    const extraBranches = getOrderedBranches().filter(
+      ({ branch }) => !["heritage", "siara", "maina"].includes(branch.id)
+    );
+    const extraCountsSig = extraBranches.map(({ branch }) => `${branch.id}=${getBranchStats(branch.id).totalCount}`).join(",");
+    const branchSig = `${getBranchesStructureSignature()}|rc:${recList.length}|rv:${w._recordsVersion || 0}|ec:${extraCountsSig}`;
+    let domMetricsStale = false;
+    const metricsEl = document.querySelector("#cataloguePage section.metrics");
+    if (metricsEl) {
+      const renderedBtns = metricsEl.querySelectorAll("[data-dynamic-branch-metric='true']");
+      if (renderedBtns.length !== extraBranches.length) {
+        domMetricsStale = true;
+      } else {
+        for (let i = 0; i < extraBranches.length; i++) {
+          const expectedCount = String(getBranchStats(extraBranches[i].branch.id).totalCount);
+          const strongEl = renderedBtns[i]?.querySelector("strong");
+          if (!strongEl || strongEl.textContent?.trim() !== expectedCount) {
+            domMetricsStale = true;
+            break;
+          }
+        }
+      }
+    }
+    if (force || domMetricsStale || _lastSyncedBranchUiSig !== branchSig) {
       _lastSyncedBranchUiSig = branchSig;
       injectDynamicBranchStyles();
       syncGlobalBranchMetadataObjects();
@@ -614,9 +1017,11 @@
       if (typeof w.showTree === "function") w.showTree("clan");
       return;
     }
+    const resolvedRoot = resolveBranchRootAncestor(branch);
+    const rootId = resolvedRoot ? String(resolvedRoot.id || resolvedRoot.recordId || "") : branch.rootAncestorId;
     if (typeof w.enterTreeFullscreen === "function") w.enterTreeFullscreen();
     if (typeof w.showTree === "function") {
-      w.showTree(branch.id, branch.rootAncestorId || void 0);
+      w.showTree(branch.id, rootId || void 0);
     }
   }
   function openBranchCatalogue(branchId) {
@@ -933,7 +1338,13 @@
       ).join("");
     }
     modal.classList.add("open");
-    if (nameInput) setTimeout(() => { try { nameInput.focus({ preventScroll: true }); } catch (_fErr) { nameInput.focus(); } }, 40);
+    if (nameInput) setTimeout(() => {
+      try {
+        nameInput.focus({ preventScroll: true });
+      } catch (_fErr) {
+        nameInput.focus();
+      }
+    }, 40);
   }
   async function saveBranchStructureForm(event) {
     if (event && typeof event.preventDefault === "function") event.preventDefault();
@@ -998,6 +1409,7 @@
       createdAt: existingById?.createdAt || nowIso,
       updatedAt: nowIso
     };
+    unmarkLocalBranchDeleted(id);
     const idx = branchStore.findIndex((b) => b.id === id);
     if (idx > -1) {
       branchStore[idx] = branchDoc;
@@ -1005,7 +1417,9 @@
       branchStore.push(branchDoc);
     }
     branchStore = mergeBranchesWithCore(branchStore);
+    _cachedLineageIndex = null;
     saveBranchesToLocalStorage();
+    broadcastBranchesChanged(branchStore);
     selectedBranchId = id;
     if (!w._customBranchColors) w._customBranchColors = {};
     w._customBranchColors[id] = color;
@@ -1017,16 +1431,21 @@
         console.warn("[BranchStructure] Firestore save warning:", err);
       }
     }
+    let backendSaved = false;
+    try {
+      backendSaved = await saveBranchToBackend(branchDoc);
+    } catch (err) {
+      console.warn("[BranchStructure] Backend branch save notice:", err);
+    }
     if (typeof w.closeModal === "function") {
       w.closeModal("branchStructureModal");
     } else {
       document.getElementById("branchStructureModal")?.classList.remove("open");
     }
-    syncAllBranchUI();
-    if (typeof w.updateMetrics === "function") w.updateMetrics();
+    invalidateBranchDependentViewsAndRefresh(true);
     if (typeof w.showToast === "function") {
       w.showToast(
-        cloudSaved ? `Saved genealogy branch "${name}" to the clan archive.` : `Saved genealogy branch "${name}" locally.`,
+        cloudSaved || backendSaved ? `Saved genealogy branch "${name}" to the clan archive.` : `Saved genealogy branch "${name}" locally.`,
         "success"
       );
     }
@@ -1057,6 +1476,10 @@
         } catch {
         }
       }
+      try {
+        await saveBranchToBackend(child);
+      } catch {
+      }
     }
     const affectedMembers = getRecordsArray().filter(
       (r) => r && slugifyBranchId(String(r.branchType || "")) === target.id
@@ -1072,8 +1495,11 @@
         }
       }
     }
+    markLocalBranchDeleted(target.id);
     branchStore = branchStore.filter((b) => b.id !== target.id);
+    _cachedLineageIndex = null;
     saveBranchesToLocalStorage();
+    broadcastBranchesChanged(branchStore);
     pendingDeleteBranchId = "";
     selectedBranchId = fallbackParent;
     if (typeof w.cloudFirestoreDeleteBranch === "function") {
@@ -1083,8 +1509,12 @@
         console.warn("[BranchStructure] Firestore delete warning:", err);
       }
     }
-    syncAllBranchUI();
-    if (typeof w.updateMetrics === "function") w.updateMetrics();
+    try {
+      await deleteBranchFromBackend(target.id);
+    } catch (err) {
+      console.warn("[BranchStructure] Backend branch delete notice:", err);
+    }
+    invalidateBranchDependentViewsAndRefresh(true);
     if (typeof w.showToast === "function") {
       w.showToast(
         `Removed branch "${target.name}".${affectedMembers.length ? ` Reassigned ${affectedMembers.length} member(s) to ${getBranchDisplayName(fallbackParent)}.` : ""}`,
@@ -1092,10 +1522,191 @@
       );
     }
   }
-  function handleFirestoreBranchesSnapshot(docs) {
-    branchStore = mergeBranchesWithCore(docs);
+  function getBranchApiUrl(apiPath) {
+    if (typeof w.getBackendApiUrl === "function") {
+      try {
+        return w.getBackendApiUrl(apiPath);
+      } catch {
+      }
+    }
+    return apiPath;
+  }
+  async function buildBranchAuthHeaders(includeJson = false) {
+    const headers = {};
+    if (includeJson) headers["Content-Type"] = "application/json";
+    try {
+      const sessionTok = localStorage.getItem("siara_session_token") || sessionStorage.getItem("siara_session_token") || "";
+      if (sessionTok) headers["Authorization"] = `Bearer ${sessionTok}`;
+    } catch {
+    }
+    try {
+      const fbUser = w.auth && w.auth.currentUser ? w.auth.currentUser : null;
+      if (fbUser && typeof fbUser.getIdToken === "function") {
+        const idTok = await fbUser.getIdToken();
+        if (idTok) {
+          headers["X-Firebase-Id-Token"] = idTok;
+          if (!headers["Authorization"]) headers["Authorization"] = `Bearer ${idTok}`;
+        }
+      }
+    } catch {
+    }
+    return headers;
+  }
+  function broadcastBranchesChanged(branches) {
+    try {
+      if (typeof BroadcastChannel !== "undefined") {
+        if (!w._clanBroadcastChannel) {
+          w._clanBroadcastChannel = new BroadcastChannel("siara_clan_sync");
+        }
+        w._clanBroadcastChannel.postMessage({
+          type: "BRANCHES_CHANGED",
+          branches,
+          timestamp: Date.now()
+        });
+      }
+    } catch {
+    }
+  }
+  function invalidateBranchDependentViewsAndRefresh(forceUi = true) {
+    _cachedLineageIndex = null;
+    w._lastRenderedStatisticsSignature = "";
+    w._lastCatalogueWorkspaceFingerprint = "";
+    syncAllBranchUI(forceUi);
+    if (typeof w.updateMetrics === "function") {
+      try {
+        w.updateMetrics();
+      } catch {
+      }
+    }
+    const statsPage = document.getElementById("statisticsPage");
+    if (statsPage && statsPage.classList.contains("active") && typeof w.showStatistics === "function") {
+      try {
+        w.showStatistics();
+      } catch {
+      }
+    }
+    const catPage = document.getElementById("cataloguePage");
+    if (catPage && catPage.classList.contains("active") && w.currentFilter && w.currentFilter !== "all" && typeof w.showCatalogue === "function") {
+      try {
+        w.showCatalogue(w.currentFilter);
+      } catch {
+      }
+    }
+  }
+  var _lastMirroredBranchesSig = "";
+  async function mirrorBranchesToBackend(branches) {
+    const customBranches = (Array.isArray(branches) ? branches : []).filter((b) => b && !b.isCore);
+    if (customBranches.length === 0) return;
+    const sig = getBranchesStructureSignature();
+    if (sig === _lastMirroredBranchesSig) return;
+    const headers = await buildBranchAuthHeaders(true);
+    if (!headers["Authorization"] && !headers["X-Firebase-Id-Token"]) return;
+    try {
+      const res = await fetch(getBranchApiUrl("/api/branches/sync"), {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ branches })
+      });
+      if (res.ok) {
+        _lastMirroredBranchesSig = sig;
+        const json = await res.json().catch(() => null);
+        if (json && json.branchesHash) {
+          w._lastKnownBranchesHash = String(json.branchesHash);
+        }
+      }
+    } catch {
+    }
+  }
+  async function saveBranchToBackend(branchDoc) {
+    const headers = await buildBranchAuthHeaders(true);
+    if (!headers["Authorization"] && !headers["X-Firebase-Id-Token"]) return false;
+    const res = await fetch(getBranchApiUrl(`/api/branches/${encodeURIComponent(branchDoc.id)}`), {
+      method: "PUT",
+      headers,
+      body: JSON.stringify(branchDoc)
+    });
+    if (!res.ok) return false;
+    const json = await res.json().catch(() => null);
+    if (json && json.branchesHash) {
+      w._lastKnownBranchesHash = String(json.branchesHash);
+    }
+    return true;
+  }
+  async function deleteBranchFromBackend(branchId) {
+    const headers = await buildBranchAuthHeaders(false);
+    if (!headers["Authorization"] && !headers["X-Firebase-Id-Token"]) return false;
+    const res = await fetch(getBranchApiUrl(`/api/branches/${encodeURIComponent(branchId)}`), {
+      method: "DELETE",
+      headers
+    });
+    if (!res.ok) return false;
+    const json = await res.json().catch(() => null);
+    if (json && json.branchesHash) {
+      w._lastKnownBranchesHash = String(json.branchesHash);
+    }
+    return true;
+  }
+  async function loadBranchesFromBackend() {
+    try {
+      const headers = await buildBranchAuthHeaders(false);
+      const res = await fetch(getBranchApiUrl("/api/branches"), {
+        headers,
+        cache: "no-store"
+      });
+      if (!res.ok) return false;
+      const json = await res.json();
+      if (json && json.success && Array.isArray(json.branches)) {
+        if (json.branchesHash) {
+          w._lastKnownBranchesHash = String(json.branchesHash);
+        }
+        const serverIds = new Set(json.branches.map((b) => slugifyBranchId(b?.id || "")));
+        const localMissingOnServer = branchStore.some((b) => b && !b.isCore && !serverIds.has(b.id));
+        handleBackendBranchesSync(json.branches, json.branchesHash, false);
+        if (localMissingOnServer) {
+          mirrorBranchesToBackend(branchStore).catch(() => {
+          });
+        }
+        return true;
+      }
+    } catch {
+    }
+    return false;
+  }
+  function handleBackendBranchesSync(incomingBranches, branchesHash, replaceDeleted = false) {
+    if (!Array.isArray(incomingBranches) || incomingBranches.length === 0) return;
+    const prevSig = getBranchesStructureSignature();
+    if (branchesHash) {
+      w._lastKnownBranchesHash = String(branchesHash);
+    }
+    branchStore = replaceDeleted ? mergeBranchesWithCore(incomingBranches) : mergeBranchesWithCore(incomingBranches, branchStore);
     saveBranchesToLocalStorage();
-    syncAllBranchUI();
+    const nextSig = getBranchesStructureSignature();
+    if (nextSig !== prevSig) {
+      invalidateBranchDependentViewsAndRefresh(true);
+    } else {
+      syncAllBranchUI(false);
+    }
+  }
+  function handleFirestoreBranchesSnapshot(docs) {
+    const incoming = Array.isArray(docs) ? docs : [];
+    if (incoming.length === 0 && branchStore.some((b) => !b.isCore)) {
+      syncAllBranchUI(false);
+      return;
+    }
+    const prevSig = getBranchesStructureSignature();
+    branchStore = mergeBranchesWithCore(incoming, branchStore);
+    saveBranchesToLocalStorage();
+    const nextSig = getBranchesStructureSignature();
+    if (branchStore.some((b) => !b.isCore)) {
+      mirrorBranchesToBackend(branchStore).catch(() => {
+      });
+    }
+    if (nextSig !== prevSig) {
+      broadcastBranchesChanged(branchStore);
+      invalidateBranchDependentViewsAndRefresh(true);
+    } else {
+      syncAllBranchUI(true);
+    }
   }
   function initBranchStructureEngine() {
     branchStore = loadBranchesFromLocalStorage();
@@ -1103,6 +1714,8 @@
     w.getAllGenealogyBranches = getAllBranches;
     w.getOrderedGenealogyBranches = getOrderedBranches;
     w.getGenealogyBranchById = getBranchById;
+    w.resolveBranchRootAncestor = resolveBranchRootAncestor;
+    w.getBranchesStructureSignature = getBranchesStructureSignature;
     w.resolveBranchKeyForRecord = resolveBranchKeyForRecord;
     w.getBranchDisplayName = getBranchDisplayName;
     w.recordBelongsToBranch = recordBelongsToBranch;
@@ -1110,6 +1723,8 @@
     w.canManageBranchStructure = canManageBranchStructure;
     w.syncAllBranchUI = syncAllBranchUI;
     w.handleFirestoreBranchesSnapshot = handleFirestoreBranchesSnapshot;
+    w.handleBackendBranchesSync = handleBackendBranchesSync;
+    w.loadBranchesFromBackend = loadBranchesFromBackend;
     w.showBranchStructurePage = showBranchStructurePage;
     w.renderBranchStructureWorkspace = renderBranchStructureWorkspace;
     w.openBranchStructureModal = openBranchStructureModal;
@@ -1131,7 +1746,11 @@
       renderBranchStructureWorkspace();
       const input = document.getElementById("bsSearchInput");
       if (input) {
-        try { input.focus({ preventScroll: true }); } catch (_fErr) { input.focus(); }
+        try {
+          input.focus({ preventScroll: true });
+        } catch (_fErr) {
+          input.focus();
+        }
         input.setSelectionRange(input.value.length, input.value.length);
       }
     };
@@ -1165,10 +1784,27 @@
       renderBranchStructureWorkspace();
     };
     w.confirmDeleteGenealogyBranch = confirmDeleteGenealogyBranch;
+    window.addEventListener("storage", (ev) => {
+      if (!ev || ev.key !== STORAGE_KEY || !ev.newValue) return;
+      try {
+        const parsed = JSON.parse(ev.newValue);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          handleBackendBranchesSync(parsed, void 0, true);
+        }
+      } catch {
+      }
+    });
+    const bootSync = () => {
+      syncAllBranchUI(true);
+      setTimeout(() => {
+        loadBranchesFromBackend().catch(() => {
+        });
+      }, 180);
+    };
     if (document.readyState === "loading") {
-      document.addEventListener("DOMContentLoaded", () => syncAllBranchUI());
+      document.addEventListener("DOMContentLoaded", bootSync);
     } else {
-      syncAllBranchUI();
+      bootSync();
     }
   }
   initBranchStructureEngine();

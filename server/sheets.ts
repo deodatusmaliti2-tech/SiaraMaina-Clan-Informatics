@@ -1,6 +1,6 @@
 import fetch from "node-fetch";
 import crypto from "crypto";
-import { dbEngine, isMemberIdDeleted, markDeletionConfirmedOnSheet, resolveRelationReferencesInPool, ClanMemberRecord } from "./db";
+import { dbEngine, isMemberIdDeleted, markDeletionConfirmedOnSheet, resolveRelationReferencesInPool, sanitizeMemberId, ClanMemberRecord } from "./db";
 import { syncManager } from "./sync";
 import {
   getConfiguredSheetsWebAppUrl,
@@ -268,13 +268,21 @@ export function mapRowToClanMember(
   } else if (!Array.isArray(rawSiblingIds)) {
     rawSiblingIds = [];
   }
+  function normalizeSpacedClanToken(val: string): string {
+    const s = String(val || "").trim();
+    if (/^CLAN\s+\d+$/i.test(s)) {
+      return s.replace(/\s+/g, "-").toUpperCase();
+    }
+    return s;
+  }
+
   const siblingIds: string[] = Array.from(
     new Set(
       rawSiblingIds
         .map((s: any) => {
           const str = String(s || "").trim();
           const m = str.match(/\[([^\]]+)\]/);
-          return (m && m[1] ? m[1] : str).trim();
+          return normalizeSpacedClanToken((m && m[1] ? m[1] : str).trim());
         })
         .filter(Boolean)
     )
@@ -284,8 +292,8 @@ export function mapRowToClanMember(
     if (!val) return "";
     const s = String(val).trim();
     const match = s.match(/\[([^\]]+)\]/);
-    if (match && match[1]) return match[1].trim();
-    return s;
+    if (match && match[1]) return normalizeSpacedClanToken(match[1].trim());
+    return normalizeSpacedClanToken(s);
   }
 
   function cleanSheetDate(val: string): string {
@@ -310,9 +318,16 @@ export function mapRowToClanMember(
   const rawSpouseRef = extractRelationId(extractRawField(raw, ["Spouse Profile", "spouseId", "spouse", "Spouse", "Spouse Name", "spouseName"]));
   const cleanedDob = cleanSheetDate(extractRawField(raw, ["Date of Birth", "dob", "birthDate", "born", "Birth Date"]));
 
-  // Determine whether this row lacks a permanent Member ID on the Google Sheet
+  // Determine whether this row lacks a permanent Member ID on the Google Sheet.
+  // Normalize spaced CLAN IDs (e.g. "CLAN 000130" -> "CLAN-000130") so Firestore rules (^[a-zA-Z0-9_-]+$) always accept them
+  // while canonical matching preserves 100% continuity with Google Sheets and existing family relationships.
   const rawHadBlankId = isEphemeralSheetId(rawId);
-  let resolvedId = !rawHadBlankId ? rawId : "";
+  let resolvedId = "";
+  if (!rawHadBlankId) {
+    resolvedId = /^CLAN\s+\d+$/i.test(rawId)
+      ? rawId.replace(/\s+/g, "-").toUpperCase()
+      : (/\s/.test(rawId) ? (sanitizeMemberId(rawId) || rawId) : rawId);
+  }
 
   const deterministicFallbackId = computeDeterministicSheetRowId({
     clanMemberNumber,
@@ -669,7 +684,7 @@ export async function serverSyncSheetToApp(options?: { force?: boolean; targetUr
     let skippedDueToGrace = 0;
     const deletedFromSheet: ClanMemberRecord[] = [];
     const unsyncedToPushToSheet: ClanMemberRecord[] = [];
-    const APP_SAVE_GRACE_MS = 20000;
+    const APP_SAVE_GRACE_MS = 5000;
     const RECENT_HUMAN_UNSYNCED_MS = 14 * 24 * 60 * 60 * 1000;
 
     if (allowAutoPurge && currentActiveMembers.length > 0 && validMembers.length > 0) {
@@ -716,9 +731,12 @@ export async function serverSyncSheetToApp(options?: { force?: boolean; targetUr
           const seenInSheetBefore = hasMemberEverBeenSeenInSheet(dbm);
           const hasExplicitPendingFlag = Boolean((dbm as any)._pendingSheetSync);
           const wbAt = dbNormId ? (recentlyWrittenBackIdMap.get(dbNormId) || 0) : 0;
-          const isPendingWritebackGrace = (wbAt > 0 && nowMs - wbAt < 120000) || (createdMs > 0 && nowMs - createdMs < 90000);
+          // Short settling grace ONLY for active blank-ID writebacks (10s) or brand-new records never yet seen on Google Sheets (8s).
+          // Never block deleting a row that was already confirmed on Google Sheets!
+          const isPendingWritebackGrace =
+            (wbAt > 0 && nowMs - wbAt < 10000) ||
+            (!seenInSheetBefore && createdMs > 0 && nowMs - createdMs < 8000);
 
-          // Protect newly added blank-ID Sheet rows whose permanent ID writeback is still settling
           if (isPendingWritebackGrace) {
             skippedDueToGrace++;
             return;
@@ -732,7 +750,7 @@ export async function serverSyncSheetToApp(options?: { force?: boolean; targetUr
             return;
           }
 
-          if (!force && !isSystemTouch && newestTouchMs > 0 && nowMs - newestTouchMs < APP_SAVE_GRACE_MS) {
+          if (!force && !isSystemTouch && (!seenInSheetBefore || hasPendingGoogleSheetsSync()) && newestTouchMs > 0 && nowMs - newestTouchMs < APP_SAVE_GRACE_MS) {
             skippedDueToGrace++;
             return;
           }
@@ -793,8 +811,9 @@ export async function serverSyncSheetToApp(options?: { force?: boolean; targetUr
       ? await dbEngine.importMembersBatch(validMembers, "server_autosync")
       : { added: 0, updated: 0, members: currentActiveMembers };
 
-    // Only cache signature when no missing member was deferred by the short human-save grace window
-    if (skippedDueToGrace === 0) {
+    // Only cache signature when no missing member or recent edit was deferred by a short grace window
+    const skippedRecentEdits = Number((result as any)?.skippedRecentEdits || 0);
+    if (skippedDueToGrace === 0 && skippedRecentEdits === 0) {
       lastSheetSyncSignature = hash;
     } else {
       lastSheetSyncSignature = "";
@@ -1083,8 +1102,8 @@ export async function flushPendingSheetsReconcileIfAny(): Promise<void> {
 
 // Adaptive, data-conserving background Google Sheets loop:
 // - 0 network traffic when Sheets is paused OR when 0 browsers are active
-// - 12s cadence when browsers are active (via SSE/WS OR recent /api/db/pulse) so Sheet edits appear automatically across all browsers
-// - Exponential backoff (12s -> 24s -> 48s -> 96s -> 180s cap) on transient failures
+// - 2.5s cadence when browsers are active (via SSE/WS OR recent /api/db/pulse) so Sheet edits & deletions appear almost immediately
+// - Exponential backoff (2.5s -> 5s -> 10s -> 20s -> 40s cap) on transient failures
 let isServerSheetSyncActive = false;
 let adaptiveSheetPollTimer: NodeJS.Timeout | null = null;
 
@@ -1092,9 +1111,9 @@ function computeNextPollDelayMs(): number {
   if (!isSheetsEnabled() || !hasActiveRemoteClients()) {
     return 12000; // Lightweight in-memory idle check only — zero network I/O
   }
-  const baseMs = 12000;
+  const baseMs = 2500;
   if (consecutiveSheetPollFailures <= 0) return baseMs;
-  return Math.min(180000, baseMs * Math.pow(2, Math.min(consecutiveSheetPollFailures, 4)));
+  return Math.min(90000, baseMs * Math.pow(2, Math.min(consecutiveSheetPollFailures, 5)));
 }
 
 function scheduleNextSheetPoll() {
@@ -1128,12 +1147,12 @@ function scheduleNextSheetPoll() {
   }
 }
 
-// Triggered automatically when any remote browser connects after >10s since last Sheet check
+// Triggered automatically when any remote browser connects after >2s since last Sheet check
 syncManager.setOnClientConnected(() => {
   markRemoteClientActivity();
   if (!isSheetsEnabled() || isServerSheetSyncActive) return;
   const elapsed = Date.now() - lastSuccessfulSheetPollAt;
-  if (elapsed > 10000) {
+  if (elapsed > 2000) {
     isServerSheetSyncActive = true;
     runDeduplicatedSheetSync(false)
       .catch(() => {})
