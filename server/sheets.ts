@@ -241,7 +241,11 @@ export function mapRowToClanMember(
   }
 
   const rawDeceased = extractRawField(raw, ["Life Status", "deceased", "status", "Status"]);
-  const isDeceased = String(rawDeceased).trim().toLowerCase() === "deceased" || rawDeceased === "true" || rawDeceased === "1";
+  const rawDeceasedLow = String(rawDeceased || "").trim().toLowerCase();
+  const isDeceased = rawDeceasedLow === "deceased" || rawDeceasedLow === "true" || rawDeceasedLow === "1";
+  const sheetLifeStatus = isDeceased
+    ? "Deceased"
+    : (rawDeceasedLow === "living" || rawDeceasedLow === "false" || rawDeceasedLow === "alive" ? "Living" : "");
 
   let rawSiblingIds: any =
     raw["Sibling Profiles"] ||
@@ -406,13 +410,14 @@ export function mapRowToClanMember(
     firstName: cleanFirstName,
     middleName: cleanMiddleName,
     lastName: cleanLastName,
-    sex: extractRawField(raw, ["Sex", "sex", "gender", "Gender"]) || "Not Recorded",
-    branchType: extractRawField(raw, ["Family Clan", "branchType", "clan", "branch", "Branch", "Clan"]) || "heritage",
+    sex: extractRawField(raw, ["Sex", "sex", "gender", "Gender"]),
+    branchType: extractRawField(raw, ["Family Clan", "branchType", "clan", "branch", "Branch", "Clan"]),
     honorific: extractRawField(raw, ["Title / Honorific", "honorific", "title", "Title"]),
     dob: cleanedDob,
     birthPeriod: extractRawField(raw, ["Historical Age", "birthPeriod", "period", "Age Category"]),
     placeOfBirth: extractRawField(raw, ["Place of Birth", "placeOfBirth", "birthPlace"]),
     deceased: isDeceased,
+    lifeStatus: sheetLifeStatus,
     dod: cleanSheetDate(extractRawField(raw, ["Date of Death", "dod", "deathDate"])),
     deathAge: extractRawField(raw, ["Age at Death", "deathAge", "ageAtDeath"]),
     causeOfDeath: extractRawField(raw, ["Cause of Death", "causeOfDeath"]),
@@ -432,7 +437,7 @@ export function mapRowToClanMember(
     whatsapp: extractRawField(raw, ["WhatsApp", "whatsapp"]),
     email: email,
     location: extractRawField(raw, ["Current Location", "location", "address"]),
-    narrative: extractRawField(raw, ["Historical Location", "narrative", "bio", "notes"]),
+    narrative: extractRawField(raw, ["Historical Narrative", "Historical Narrative & Biography", "Historical Narrative / Notes", "Historical Location", "narrative", "biography", "bio", "notes"]),
     photo: extractRawField(raw, ["Passport-Style Image", "Photo", "Photo URL", "Profile Picture", "photo", "storedPhoto", "photoUrl", "photoFile", "imageUrl"]),
     storedPhoto: extractRawField(raw, ["Passport-Style Image", "Photo", "Photo URL", "Profile Picture", "storedPhoto", "photo", "photoUrl", "photoFile", "imageUrl"]),
     photoUrl: extractRawField(raw, ["Passport-Style Image", "Photo", "Photo URL", "Profile Picture", "photoUrl", "photo", "storedPhoto", "photoFile", "imageUrl"]),

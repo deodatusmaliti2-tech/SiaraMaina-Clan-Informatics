@@ -1782,11 +1782,11 @@
       firstName: preset.firstName || "",
       middleName: preset.middleName || "",
       lastName: preset.lastName || "",
-      sex: preset.sex || "Male",
+      sex: preset.sex || "",
       deceased: Boolean(preset.deceased),
       dob: "",
       dod: "",
-      branchType: preset.branchType || "siara",
+      branchType: preset.branchType || "",
       photo: "",
       fatherId: preset.fatherId || "",
       motherId: preset.motherId || "",
@@ -1902,18 +1902,18 @@
           state.firstName = g("chsWFirst");
           state.middleName = g("chsWMiddle");
           state.lastName = g("chsWLast");
-          state.sex = g("chsWSex") || "Male";
+          state.sex = g("chsWSex");
           var decEl = document.getElementById("chsWDeceased");
           state.deceased = Boolean(decEl && decEl.checked);
           state.dob = g("chsWDob");
           state.dod = g("chsWDod");
-          state.branchType = g("chsWBranch") || "siara";
+          state.branchType = g("chsWBranch");
         }
 
         function captureStep3() {
           var g = function (id) { var el = document.getElementById(id); return el ? el.value.trim() : ""; };
           state.phone = g("chsWPhone");
-          state.whatsapp = g("chsWWa") || state.phone;
+          state.whatsapp = g("chsWWa");
           state.email = g("chsWEmail");
           state.location = g("chsWLoc");
           state.occupation = g("chsWOcc");
@@ -1954,10 +1954,12 @@
                 '<div><label class="chs-label">Middle Name</label><input id="chsWMiddle" class="chs-input" value="' + esc(state.middleName) + '" placeholder="e.g. Vincent"></div>' +
                 '<div><label class="chs-label">Last / Surname *</label><input id="chsWLast" class="chs-input" value="' + esc(state.lastName) + '" placeholder="e.g. Maliti"></div>' +
                 '<div><label class="chs-label">Sex</label><select id="chsWSex" class="chs-select">' +
+                  '<option value=""' + (!state.sex ? " selected" : "") + '>Not Recorded</option>' +
                   '<option value="Male"' + (state.sex === "Male" ? " selected" : "") + '>Male</option>' +
                   '<option value="Female"' + (state.sex === "Female" ? " selected" : "") + '>Female</option>' +
                 '</select></div>' +
                 '<div><label class="chs-label">Clan Branch</label><select id="chsWBranch" class="chs-select">' +
+                  '<option value=""' + (!state.branchType ? " selected" : "") + '>Not Recorded</option>' +
                   '<option value="siara"' + (state.branchType === "siara" ? " selected" : "") + '>Siara Branch</option>' +
                   '<option value="maina"' + (state.branchType === "maina" ? " selected" : "") + '>Maina Branch</option>' +
                   '<option value="maliti"' + (state.branchType === "maliti" ? " selected" : "") + '>Maliti Family</option>' +
@@ -2077,6 +2079,7 @@
               lastName: state.lastName,
               sex: state.sex,
               deceased: state.deceased,
+              lifeStatus: state.deceased ? "Deceased" : "",
               dob: state.dob,
               dod: state.deceased ? state.dod : "",
               branchType: state.branchType,

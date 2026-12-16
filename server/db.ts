@@ -327,6 +327,7 @@ export interface ClanMemberRecord {
   placeOfBirth?: string;
   birthPeriod?: string;
   deceased: boolean;
+  lifeStatus?: string;
   dod?: string;
   ageCategory?: string;
   deathAge?: string;
@@ -707,6 +708,7 @@ const OPTIONAL_STRING_FIELDS = new Set([
   "dob",
   "placeOfBirth",
   "birthPeriod",
+  "lifeStatus",
   "dod",
   "ageCategory",
   "deathAge",
@@ -2133,6 +2135,15 @@ export const dbEngine = {
       placeOfBirth: String(rawBody.placeOfBirth || rawBody.place_of_birth || "").trim(),
       birthPeriod: String(rawBody.birthPeriod || rawBody.birth_period || "").trim(),
       deceased: rawBody.deceased === true || rawBody.deceased === "true" || rawBody.deceased === 1,
+      lifeStatus: (function() {
+        const isDec = rawBody.deceased === true || rawBody.deceased === "true" || rawBody.deceased === 1 || String(rawBody.lifeStatus || rawBody["Life Status"] || "").trim().toLowerCase() === "deceased";
+        if (isDec) return "Deceased";
+        if (Object.prototype.hasOwnProperty.call(rawBody, "lifeStatus") || Object.prototype.hasOwnProperty.call(rawBody, "Life Status")) {
+          const rawLs = String(rawBody.lifeStatus ?? rawBody["Life Status"] ?? "").trim();
+          return rawLs.toLowerCase() === "not recorded" ? "" : rawLs;
+        }
+        return "";
+      })(),
       dod: String(rawBody.dod || rawBody.date_of_death || "").trim(),
       ageCategory: String(rawBody.ageCategory || rawBody.age_category || "").trim(),
       deathAge: rawBody.deathAge != null ? String(rawBody.deathAge) : "",
@@ -2322,6 +2333,14 @@ export const dbEngine = {
         normalizedUpdates.deceased === true ||
         normalizedUpdates.deceased === "true" ||
         normalizedUpdates.deceased === 1;
+      if (normalizedUpdates.deceased && !Object.prototype.hasOwnProperty.call(normalizedUpdates, "lifeStatus")) {
+        normalizedUpdates.lifeStatus = "Deceased";
+      }
+    }
+    if (Object.prototype.hasOwnProperty.call(normalizedUpdates, "lifeStatus")) {
+      const cleanLs = String(normalizedUpdates.lifeStatus ?? "").trim();
+      normalizedUpdates.lifeStatus = cleanLs.toLowerCase() === "not recorded" ? "" : cleanLs;
+      if (cleanLs.toLowerCase() === "deceased") normalizedUpdates.deceased = true;
     }
     if (Object.prototype.hasOwnProperty.call(normalizedUpdates, "deathAge")) {
       normalizedUpdates.deathAge = normalizedUpdates.deathAge != null ? String(normalizedUpdates.deathAge) : "";
@@ -2766,13 +2785,14 @@ export const dbEngine = {
         firstName: String(raw.firstName || "").trim(),
         middleName: String(raw.middleName || "").trim(),
         lastName: String(raw.lastName || "").trim(),
-        sex: String(raw.sex || "Not Recorded").trim(),
-        branchType: String(raw.branchType || "heritage").trim(),
+        sex: String(raw.sex || "").trim(),
+        branchType: String(raw.branchType || "").trim(),
         honorific: String(raw.honorific || "").trim(),
         dob: String(raw.dob || "").trim(),
         placeOfBirth: String(raw.placeOfBirth || "").trim(),
         birthPeriod: String(raw.birthPeriod || "").trim(),
         deceased: Boolean(raw.deceased),
+        lifeStatus: raw.lifeStatus !== undefined ? String(raw.lifeStatus).trim() : (raw.deceased ? "Deceased" : ""),
         dod: String(raw.dod || "").trim(),
         ageCategory: String(raw.ageCategory || "").trim(),
         deathAge: raw.deathAge != null ? String(raw.deathAge) : "",

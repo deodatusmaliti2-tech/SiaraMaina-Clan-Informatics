@@ -1,4 +1,4 @@
-const CACHE_VERSION = "siaramaina-pwa-v27";
+const CACHE_VERSION = "siaramaina-pwa-v30";
 const STATIC_CACHE = `${CACHE_VERSION}-static`;
 const DATA_CACHE = `${CACHE_VERSION}-data`;
 

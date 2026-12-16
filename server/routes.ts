@@ -2848,14 +2848,19 @@ apiRouter.all("/sheets/mock-echo", requireAdmin, (req: Request, res: Response) =
         }
       }
 
+      const rawEchoLife = String(item["Life Status"] ?? item.lifeStatus ?? "").trim();
+      const echoLife =
+        (item.deceased === true || item.deceased === "true" || rawEchoLife.toLowerCase() === "deceased")
+          ? "Deceased"
+          : (rawEchoLife.toLowerCase() === "living" ? "Living" : (rawEchoLife === "" && (Object.prototype.hasOwnProperty.call(item, "lifeStatus") || Object.prototype.hasOwnProperty.call(item, "Life Status")) ? "" : (item.deceased === false ? "Living" : "")));
       const formatted: any = {
         "Member ID": itemId || `rec-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
         "First Name": itemFn,
         "Middle Name": itemMn,
         "Last Name": itemLn,
         "Email Address": item["Email Address"] || item.email || "",
-        "Family Clan": item["Family Clan"] || item.branchType || item.branch || "maina",
-        "Life Status": (item.deceased === true || item.deceased === "true" || item["Life Status"] === "Deceased") ? "Deceased" : "Living"
+        "Family Clan": item["Family Clan"] ?? item.branchType ?? item.branch ?? "",
+        "Life Status": echoLife
       };
 
       if (existingIdx >= 0) {
@@ -4502,7 +4507,7 @@ const BACKUP_SHEET_FIELD_MAP: Record<string, string> = {
   "WhatsApp": "whatsapp",
   "Email Address": "email",
   "Current Location": "location",
-  "Historical Location": "narrative",
+  "Historical Narrative": "narrative",
   "Photo": "photo",
 };
 const BACKUP_SHEET_HEADERS = Object.keys(BACKUP_SHEET_FIELD_MAP);
@@ -4615,10 +4620,22 @@ function buildAllMembersSheetGrid(members: any[]): { headers: string[]; rows: st
       if (field === "id") {
         value = record.id || record.recordId || "";
       } else if (field === "branchType") {
-        const bKey = canonicalBackupBranchKey(value);
-        value = BACKUP_BRANCH_LABELS[bKey] || value || "";
+        const rawB = String(value || "").trim();
+        if (!rawB || rawB.toLowerCase() === "not recorded") {
+          value = "";
+        } else {
+          const bKey = canonicalBackupBranchKey(rawB);
+          value = BACKUP_BRANCH_LABELS[bKey] || rawB;
+        }
       } else if (field === "deceased") {
-        value = record.deceased ? "Deceased" : "Living";
+        if (record.deceased) {
+          value = "Deceased";
+        } else if (Object.prototype.hasOwnProperty.call(record, "lifeStatus")) {
+          const ls = String(record.lifeStatus || "").trim();
+          value = ls.toLowerCase() === "not recorded" ? "" : ls;
+        } else {
+          value = "Living";
+        }
       } else if (field === "fatherId" || field === "motherId" || field === "spouseId") {
         value = formatRel(value);
       } else if (field === "siblingIds") {
@@ -4626,7 +4643,9 @@ function buildAllMembersSheetGrid(members: any[]): { headers: string[]; rows: st
       } else if (field === "dob" || field === "dod") {
         value = normalizeBackupDate(value);
       }
-      return value === undefined || value === null ? "" : String(value);
+      if (value === undefined || value === null) return "";
+      const strVal = String(value);
+      return strVal.trim().toLowerCase() === "not recorded" ? "" : strVal;
     })
   );
 

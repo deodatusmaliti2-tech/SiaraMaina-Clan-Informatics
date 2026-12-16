@@ -119,15 +119,24 @@ export function formatMemberForSheets(m: any) {
     copy["Sibling Profiles"] = cleanSibs.join("; ");
   }
 
-  // Normalize branchType to consistent display label for Family Clan column while preserving canonical fields
+  // Helper: convert empty or "Not Recorded" placeholders to genuinely blank "" for Google Sheets cells
+  const cleanBlankSheetCell = (rawVal: any): string => {
+    if (rawVal === undefined || rawVal === null) return "";
+    const trimmed = String(rawVal).trim();
+    if (!trimmed) return "";
+    if (trimmed.toLowerCase() === "not recorded") return "";
+    return trimmed;
+  };
+
+  // Normalize branchType to consistent display label for Family Clan column while leaving unfilled rows blank
   const branchDisplayMap: Record<string, string> = {
     heritage: "Foundational Ancestry",
     siara: "Siara Branch",
     maina: "Maina Branch",
     maliti: "Maliti Family",
   };
-  const rawBranch = String(copy.branchType || copy.familyClan || copy["Family Clan"] || "").trim();
-  const branchDisplay = branchDisplayMap[rawBranch.toLowerCase()] || rawBranch;
+  const rawBranch = cleanBlankSheetCell(copy.branchType ?? copy.familyClan ?? copy["Family Clan"] ?? "");
+  const branchDisplay = rawBranch ? (branchDisplayMap[rawBranch.toLowerCase()] || rawBranch) : "";
   copy.branchType = branchDisplay;
   copy.familyClan = branchDisplay;
   copy["Family Clan"] = branchDisplay;
@@ -143,8 +152,7 @@ export function formatMemberForSheets(m: any) {
         }
       }
     }
-    if (val === undefined || val === null) val = "";
-    const strVal = String(val);
+    const strVal = cleanBlankSheetCell(val);
     copy[canonical] = strVal;
     copy[sheetHeader] = strVal;
     for (const alias of legacyAliases) {
@@ -176,14 +184,34 @@ export function formatMemberForSheets(m: any) {
   syncField("whatsapp", "WhatsApp");
   syncField("email", "Email Address");
   syncField("location", "Current Location", ["residence"]);
-  syncField("narrative", "Historical Location", ["historicalLocation", "biography"]);
+  syncField("narrative", "Historical Narrative", ["historicalLocation", "biography"]);
+  copy["Historical Location"] = copy.narrative;
 
+  const hasExplicitLifeStatus =
+    Object.prototype.hasOwnProperty.call(copy, "lifeStatus") ||
+    Object.prototype.hasOwnProperty.call(copy, "Life Status");
+  const rawLifeStatus = cleanBlankSheetCell(copy.lifeStatus ?? copy["Life Status"] ?? "");
+  const rawLifeLow = rawLifeStatus.toLowerCase();
   const isDeceased =
     copy.deceased === true ||
     copy.deceased === "true" ||
-    String(copy.deceased || "").trim().toLowerCase() === "deceased";
-  copy.deceased = isDeceased;
-  copy["Life Status"] = isDeceased ? "Deceased" : "Living";
+    String(copy.deceased || "").trim().toLowerCase() === "deceased" ||
+    rawLifeLow === "deceased";
+
+  let resolvedLifeStatus = "";
+  if (isDeceased) {
+    resolvedLifeStatus = "Deceased";
+  } else if (rawLifeLow === "living" || rawLifeLow === "alive") {
+    resolvedLifeStatus = "Living";
+  } else if (hasExplicitLifeStatus && rawLifeStatus === "") {
+    resolvedLifeStatus = "";
+  } else if (!hasExplicitLifeStatus && (copy.deceased === false || copy.deceased === "false")) {
+    resolvedLifeStatus = "Living";
+  }
+
+  copy.lifeStatus = resolvedLifeStatus;
+  copy["Life Status"] = resolvedLifeStatus;
+  copy.deceased = resolvedLifeStatus === "Deceased" ? true : (resolvedLifeStatus === "Living" ? false : "");
 
   return copy;
 }

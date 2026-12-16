@@ -46,7 +46,7 @@
     "course": "Management",
     "employment": "Retired",
     "narrative": "Earliest recorded Maliti sub-branch ancestor under Siara. Temporarily Mangi of the Chaggas of Kilema. First native president of KNCU.",
-    "updatedAt": "2026-12-15T11:10:19.850Z",
+    "updatedAt": "2026-12-16T11:56:33.368Z",
     "lastModifiedBy": "server_autosync",
     "storedPhoto": "",
     "photoUrl": "",
@@ -55,9 +55,10 @@
     "createdBy": "deodatusmaliti2@gmail.com",
     "active": true,
     "deleted": false,
-    "version": 5,
+    "version": 6,
     "organization": "KNCU",
-    "biography": "Earliest recorded Maliti sub-branch ancestor under Siara. Temporarily Mangi of the Chaggas of Kilema. First native president of KNCU."
+    "biography": "Earliest recorded Maliti sub-branch ancestor under Siara. Temporarily Mangi of the Chaggas of Kilema. First native president of KNCU.",
+    "lifeStatus": "Deceased"
   },
   {
     "id": "maina",
@@ -100,10 +101,11 @@
     "photo": "",
     "employment": "Not Recorded",
     "narrative": "Brother of Siara and founder of the Maina Branch.",
-    "updatedAt": "2026-12-04T06:57:43.476Z",
+    "updatedAt": "2026-12-16T11:56:33.369Z",
     "lastModifiedBy": "server_autosync",
     "biography": "Brother of Siara and founder of the Maina Branch.",
-    "version": 4
+    "version": 5,
+    "lifeStatus": "Deceased"
   },
   {
     "id": "member-1787931559189",
@@ -142,10 +144,11 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Self-employed",
-    "updatedAt": "2026-12-15T11:10:19.852Z",
+    "updatedAt": "2026-12-16T11:56:33.369Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 5
+    "version": 6,
+    "lifeStatus": "Deceased"
   },
   {
     "id": "member-1787937693627",
@@ -186,10 +189,11 @@
     "course": "Education",
     "employment": "Retired",
     "organization": "Government of Tanzania",
-    "updatedAt": "2026-12-15T11:10:19.853Z",
+    "updatedAt": "2026-12-16T11:56:33.371Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 5
+    "version": 6,
+    "lifeStatus": "Living"
   },
   {
     "id": "member-1787944665512",
@@ -241,11 +245,12 @@
     "organization": "",
     "storedPhoto": "https://lh3.googleusercontent.com/d/1aJBqs29ydvEBVXMPkPSz9MdX7dwctx09",
     "photoUrl": "https://lh3.googleusercontent.com/d/1aJBqs29ydvEBVXMPkPSz9MdX7dwctx09",
-    "updatedAt": "2026-12-15T11:10:19.853Z",
+    "updatedAt": "2026-12-16T11:56:33.371Z",
     "lastModifiedBy": "server_autosync",
     "biography": "[Life Milestone · 06 Dec 2026 · by Deodatus Maliti]\nObtained a PhD in Medical Entomology from the University of Glasgow in Scotland in 2015.",
-    "version": 5,
-    "narrative": "[Life Milestone · 06 Dec 2026 · by Deodatus Maliti]\nObtained a PhD in Medical Entomology from the University of Glasgow in Scotland in 2015."
+    "version": 6,
+    "narrative": "[Life Milestone · 06 Dec 2026 · by Deodatus Maliti]\nObtained a PhD in Medical Entomology from the University of Glasgow in Scotland in 2015.",
+    "lifeStatus": "Living"
   },
   {
     "id": "member-1787944893406",
@@ -287,10 +292,11 @@
     "organization": "Maua Seminary",
     "storedPhoto": "https://lh3.googleusercontent.com/d/1va67WQLcqa8zOngwOBVrt1spTOhdgK87",
     "photoUrl": "https://lh3.googleusercontent.com/d/1va67WQLcqa8zOngwOBVrt1spTOhdgK87",
-    "updatedAt": "2026-12-15T11:10:19.853Z",
+    "updatedAt": "2026-12-16T11:56:33.371Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 4
+    "version": 5,
+    "lifeStatus": "Living"
   },
   {
     "id": "member-1787987642610",
@@ -310,7 +316,7 @@
     "deathAge": "",
     "causeOfDeath": "Natural Causes / Old Age",
     "fatherId": "josephMaliti",
-    "motherId": "member-1787931559189",
+    "motherId": "",
     "spouseId": "",
     "siblingIds": [
       "member-1787987780274",
@@ -340,12 +346,13 @@
     "photo": "",
     "employment": "Retired",
     "narrative": "First son of Joseph Siara Maliti",
-    "updatedAt": "2026-12-15T11:10:19.854Z",
+    "updatedAt": "2026-12-16T11:56:33.372Z",
     "lastModifiedBy": "server_autosync",
     "biography": "First son of Joseph Siara Maliti",
-    "version": 6,
+    "version": 8,
     "organization": "Government of Tanzania",
-    "recordId": "member-1787987642610"
+    "recordId": "member-1787987642610",
+    "lifeStatus": "Deceased"
   },
   {
     "id": "member-1787987780274",
@@ -395,12 +402,13 @@
     "photo": "",
     "employment": "Retired",
     "narrative": "Was a teacher",
-    "updatedAt": "2026-12-15T11:10:19.855Z",
+    "updatedAt": "2026-12-16T11:56:33.374Z",
     "lastModifiedBy": "server_autosync",
     "biography": "Was a teacher",
-    "version": 5,
+    "version": 6,
     "organization": "Government of Tanzania",
-    "recordId": "member-1787987780274"
+    "recordId": "member-1787987780274",
+    "lifeStatus": "Deceased"
   },
   {
     "id": "member-1787987968752",
@@ -442,10 +450,11 @@
     "photo": "",
     "course": "",
     "employment": "Retired",
-    "updatedAt": "2026-12-15T11:10:19.858Z",
+    "updatedAt": "2026-12-16T11:56:33.377Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 4
+    "version": 5,
+    "lifeStatus": "Deceased"
   },
   {
     "id": "member-1787988068814",
@@ -495,12 +504,13 @@
     "photo": "",
     "course": "Law",
     "employment": "Retired",
-    "updatedAt": "2026-12-15T11:10:19.862Z",
+    "updatedAt": "2026-12-16T11:56:33.378Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 7,
+    "version": 8,
     "organization": "Government of Tanzania",
-    "recordId": "member-1787988068814"
+    "recordId": "member-1787988068814",
+    "lifeStatus": "Deceased"
   },
   {
     "id": "member-1787988175089",
@@ -549,11 +559,13 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Self-employed",
-    "updatedAt": "2026-12-15T11:10:19.862Z",
+    "updatedAt": "2026-12-16T13:16:32.303Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 5,
-    "recordId": "member-1787988175089"
+    "version": 8,
+    "recordId": "member-1787988175089",
+    "narrative": "",
+    "lifeStatus": "Deceased"
   },
   {
     "dob": "",
@@ -587,12 +599,12 @@
     "denomination": "Catholic",
     "spouseId": "rec-1793886137310-hr3o1",
     "residence": "Kilema Masaera",
-    "updatedAt": "2026-12-15T11:10:19.863Z",
+    "updatedAt": "2026-12-16T11:56:33.379Z",
     "employment": "Not Recorded",
     "causeOfDeath": "Disease or Illness",
     "biography": "",
     "email": "",
-    "version": 7,
+    "version": 8,
     "dod": "1989-01-01",
     "active": true,
     "historicalLocation": "",
@@ -618,7 +630,8 @@
     "deceased": true,
     "placeOfBirth": "Kilema Masaera",
     "courseOfStudy": "",
-    "education": "Primary Education"
+    "education": "Primary Education",
+    "lifeStatus": "Deceased"
   },
   {
     "id": "member-1787988401738",
@@ -668,12 +681,13 @@
     "photo": "",
     "course": "",
     "employment": "Self-employed",
-    "updatedAt": "2026-12-15T11:10:19.863Z",
+    "updatedAt": "2026-12-16T11:56:33.379Z",
     "lastModifiedBy": "server_autosync",
     "organization": "",
     "biography": "",
-    "version": 6,
-    "recordId": "member-1787988401738"
+    "version": 7,
+    "recordId": "member-1787988401738",
+    "lifeStatus": "Deceased"
   },
   {
     "id": "member-1787988508877",
@@ -722,11 +736,12 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Self-employed",
-    "updatedAt": "2026-12-15T11:10:19.863Z",
+    "updatedAt": "2026-12-16T11:56:33.379Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 5,
-    "recordId": "member-1787988508877"
+    "version": 6,
+    "recordId": "member-1787988508877",
+    "lifeStatus": "Deceased"
   },
   {
     "id": "member-1787988600268",
@@ -738,11 +753,11 @@
     "branchType": "Maliti Family",
     "honorific": "",
     "dob": "",
-    "birthPeriod": "",
+    "birthPeriod": "1900s",
     "placeOfBirth": "Kilema Masaera",
     "pob": "Kilema Masaera",
     "deceased": true,
-    "dod": "",
+    "dod": "2025-01-01",
     "deathAge": "",
     "causeOfDeath": "Natural Causes / Old Age",
     "fatherId": "josephMaliti",
@@ -775,11 +790,12 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Self-employed",
-    "updatedAt": "2026-12-15T11:10:19.864Z",
+    "updatedAt": "2026-12-16T11:56:33.380Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 5,
-    "recordId": "member-1787988600268"
+    "version": 7,
+    "recordId": "member-1787988600268",
+    "lifeStatus": "Deceased"
   },
   {
     "id": "member-1787991618914",
@@ -791,11 +807,11 @@
     "branchType": "Maliti Family",
     "honorific": "",
     "dob": "",
-    "birthPeriod": "",
+    "birthPeriod": "1900s",
     "placeOfBirth": "Kilema Masaera",
     "pob": "Kilema Masaera",
     "deceased": true,
-    "dod": "",
+    "dod": "2026-07-01",
     "deathAge": "",
     "causeOfDeath": "Natural Causes / Old Age",
     "fatherId": "josephMaliti",
@@ -828,11 +844,12 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Not Recorded",
-    "updatedAt": "2026-12-15T11:10:19.864Z",
+    "updatedAt": "2026-12-16T11:56:33.380Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 5,
-    "recordId": "member-1787991618914"
+    "version": 7,
+    "recordId": "member-1787991618914",
+    "lifeStatus": "Deceased"
   },
   {
     "id": "member-1788350489677",
@@ -880,12 +897,13 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Self-employed",
-    "updatedAt": "2026-12-15T11:10:19.865Z",
+    "updatedAt": "2026-12-16T11:56:33.380Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 3,
+    "version": 4,
     "course": "Tourism and language",
-    "organization": "Toursim industry"
+    "organization": "Toursim industry",
+    "lifeStatus": "Living"
   },
   {
     "id": "member-1788353967530",
@@ -934,10 +952,11 @@
     "photo": "",
     "course": "Mechanics",
     "employment": "Self-employed",
-    "updatedAt": "2026-12-15T11:10:19.865Z",
+    "updatedAt": "2026-12-16T11:56:33.381Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 5
+    "version": 6,
+    "lifeStatus": "Living"
   },
   {
     "id": "member-1788356990949",
@@ -985,10 +1004,11 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Self-employed",
-    "updatedAt": "2026-12-15T11:10:19.865Z",
+    "updatedAt": "2026-12-16T11:56:33.381Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 5
+    "version": 6,
+    "lifeStatus": "Living"
   },
   {
     "id": "member-1788357649403",
@@ -1036,10 +1056,11 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Self-employed",
-    "updatedAt": "2026-12-15T11:10:19.865Z",
+    "updatedAt": "2026-12-16T11:56:33.381Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 3
+    "version": 4,
+    "lifeStatus": "Living"
   },
   {
     "id": "member-1788357812808",
@@ -1088,10 +1109,11 @@
     "photo": "",
     "course": "Diploma",
     "employment": "Retired",
-    "updatedAt": "2026-12-15T11:10:19.865Z",
+    "updatedAt": "2026-12-16T11:56:33.381Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 5
+    "version": 6,
+    "lifeStatus": "Living"
   },
   {
     "id": "member-1788357928256",
@@ -1141,12 +1163,13 @@
     "employment": "Self-employed",
     "storedPhoto": "https://peachpuff-nightingale-593563.hostingersite.com/wp-content/uploads/2026/08/WhatsApp-Image-2026-08-23-at-2.44.44-PM.jpeg",
     "photoUrl": "https://peachpuff-nightingale-593563.hostingersite.com/wp-content/uploads/2026/08/WhatsApp-Image-2026-08-23-at-2.44.44-PM.jpeg",
-    "updatedAt": "2026-12-15T11:10:19.866Z",
+    "updatedAt": "2026-12-16T11:56:33.382Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 4,
+    "version": 5,
     "course": "Finance",
-    "organization": "Government of Tanzania"
+    "organization": "Government of Tanzania",
+    "lifeStatus": "Living"
   },
   {
     "id": "member-1788457013199",
@@ -1185,10 +1208,11 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Not Recorded",
-    "updatedAt": "2026-12-04T12:04:06.966Z",
+    "updatedAt": "2026-12-16T11:56:33.382Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 3
+    "version": 4,
+    "lifeStatus": "Deceased"
   },
   {
     "id": "member-1788457389339",
@@ -1229,10 +1253,11 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Not Recorded",
-    "updatedAt": "2026-12-04T12:04:06.966Z",
+    "updatedAt": "2026-12-16T11:56:33.382Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 4
+    "version": 5,
+    "lifeStatus": "Deceased"
   },
   {
     "id": "member-1788457439098",
@@ -1273,10 +1298,11 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Not Recorded",
-    "updatedAt": "2026-12-15T11:10:19.867Z",
+    "updatedAt": "2026-12-16T11:56:33.383Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 4
+    "version": 5,
+    "lifeStatus": "Deceased"
   },
   {
     "id": "member-1788457581889",
@@ -1317,10 +1343,11 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Not Recorded",
-    "updatedAt": "2026-12-04T12:04:06.966Z",
+    "updatedAt": "2026-12-16T11:56:33.383Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 4
+    "version": 5,
+    "lifeStatus": "Deceased"
   },
   {
     "id": "member-1788457645229",
@@ -1361,10 +1388,11 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Not Recorded",
-    "updatedAt": "2026-12-04T12:04:06.966Z",
+    "updatedAt": "2026-12-16T11:56:33.383Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 4
+    "version": 5,
+    "lifeStatus": "Deceased"
   },
   {
     "id": "member-1788457743532",
@@ -1403,10 +1431,11 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Not Recorded",
-    "updatedAt": "2026-12-04T12:04:06.967Z",
+    "updatedAt": "2026-12-16T11:56:33.383Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 4
+    "version": 5,
+    "lifeStatus": "Deceased"
   },
   {
     "id": "member-1788458120724",
@@ -1448,10 +1477,11 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Not Recorded",
-    "updatedAt": "2026-12-04T12:04:06.967Z",
+    "updatedAt": "2026-12-16T11:56:33.384Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 4
+    "version": 5,
+    "lifeStatus": "Deceased"
   },
   {
     "id": "member-1788458264132",
@@ -1490,10 +1520,11 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Not Recorded",
-    "updatedAt": "2026-12-15T11:10:19.869Z",
+    "updatedAt": "2026-12-16T11:56:33.384Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 2
+    "version": 3,
+    "lifeStatus": "Deceased"
   },
   {
     "id": "member-1788458293822",
@@ -1532,10 +1563,11 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Not Recorded",
-    "updatedAt": "2026-12-15T11:10:19.869Z",
+    "updatedAt": "2026-12-16T11:56:33.384Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 2
+    "version": 3,
+    "lifeStatus": "Deceased"
   },
   {
     "id": "member-1788458512570",
@@ -1580,11 +1612,12 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Not Recorded",
-    "updatedAt": "2026-12-15T11:10:19.869Z",
+    "updatedAt": "2026-12-16T11:56:33.384Z",
     "lastModifiedBy": "server_autosync",
     "recordId": "member-1788458512570",
-    "version": 6,
-    "biography": ""
+    "version": 7,
+    "biography": "",
+    "lifeStatus": "Deceased"
   },
   {
     "id": "member-1788458566880",
@@ -1629,11 +1662,12 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Not Recorded",
-    "updatedAt": "2026-12-15T11:10:19.869Z",
+    "updatedAt": "2026-12-16T11:56:33.385Z",
     "lastModifiedBy": "server_autosync",
     "recordId": "member-1788458566880",
-    "version": 6,
-    "biography": ""
+    "version": 7,
+    "biography": "",
+    "lifeStatus": "Deceased"
   },
   {
     "id": "member-1788458607790",
@@ -1678,11 +1712,12 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Not Recorded",
-    "updatedAt": "2026-12-04T06:57:43.482Z",
+    "updatedAt": "2026-12-16T11:56:33.385Z",
     "lastModifiedBy": "server_autosync",
     "recordId": "member-1788458607790",
-    "version": 5,
-    "biography": ""
+    "version": 6,
+    "biography": "",
+    "lifeStatus": "Deceased"
   },
   {
     "id": "member-1788458640180",
@@ -1727,11 +1762,12 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Not Recorded",
-    "updatedAt": "2026-12-04T06:57:43.483Z",
+    "updatedAt": "2026-12-16T11:56:33.386Z",
     "lastModifiedBy": "server_autosync",
     "recordId": "member-1788458640180",
-    "version": 5,
-    "biography": ""
+    "version": 6,
+    "biography": "",
+    "lifeStatus": "Deceased"
   },
   {
     "id": "member-1788458674453",
@@ -1776,11 +1812,12 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Not Recorded",
-    "updatedAt": "2026-12-15T11:10:19.870Z",
+    "updatedAt": "2026-12-16T11:56:33.386Z",
     "lastModifiedBy": "server_autosync",
     "recordId": "member-1788458674453",
-    "version": 6,
-    "biography": ""
+    "version": 7,
+    "biography": "",
+    "lifeStatus": "Deceased"
   },
   {
     "id": "member-1788458704678",
@@ -1825,11 +1862,12 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Not Recorded",
-    "updatedAt": "2026-12-04T06:57:43.483Z",
+    "updatedAt": "2026-12-16T11:56:33.386Z",
     "lastModifiedBy": "server_autosync",
     "recordId": "member-1788458704678",
-    "version": 5,
-    "biography": ""
+    "version": 6,
+    "biography": "",
+    "lifeStatus": "Deceased"
   },
   {
     "id": "member-1788459183895",
@@ -1873,11 +1911,12 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Not Recorded",
-    "updatedAt": "2026-12-04T06:57:43.483Z",
+    "updatedAt": "2026-12-16T11:56:33.387Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 7,
-    "recordId": "member-1788459183895"
+    "version": 8,
+    "recordId": "member-1788459183895",
+    "lifeStatus": "Deceased"
   },
   {
     "id": "member-1788459231575",
@@ -1921,11 +1960,12 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Not Recorded",
-    "updatedAt": "2026-12-04T06:57:43.484Z",
+    "updatedAt": "2026-12-16T11:56:33.387Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 7,
-    "recordId": "member-1788459231575"
+    "version": 8,
+    "recordId": "member-1788459231575",
+    "lifeStatus": "Deceased"
   },
   {
     "id": "member-1788459310776",
@@ -1969,11 +2009,12 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Not Recorded",
-    "updatedAt": "2026-12-04T06:57:43.484Z",
+    "updatedAt": "2026-12-16T11:56:33.388Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 7,
-    "recordId": "member-1788459310776"
+    "version": 8,
+    "recordId": "member-1788459310776",
+    "lifeStatus": "Deceased"
   },
   {
     "id": "member-1788459347956",
@@ -2017,11 +2058,12 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Not Recorded",
-    "updatedAt": "2026-12-04T12:04:06.970Z",
+    "updatedAt": "2026-12-16T11:56:33.388Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 10,
-    "recordId": "member-1788459347956"
+    "version": 11,
+    "recordId": "member-1788459347956",
+    "lifeStatus": "Deceased"
   },
   {
     "id": "member-1788459395364",
@@ -2065,11 +2107,12 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Not Recorded",
-    "updatedAt": "2026-12-04T12:04:06.970Z",
+    "updatedAt": "2026-12-16T11:56:33.388Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 8,
-    "recordId": "member-1788459395364"
+    "version": 9,
+    "recordId": "member-1788459395364",
+    "lifeStatus": "Deceased"
   },
   {
     "id": "member-1788695113674-ha31go",
@@ -2108,11 +2151,12 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Self-employed",
-    "updatedAt": "2026-12-15T11:10:19.872Z",
+    "updatedAt": "2026-12-16T11:56:33.388Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 3,
-    "course": "Transport logistics"
+    "version": 4,
+    "course": "Transport logistics",
+    "lifeStatus": "Living"
   },
   {
     "id": "member-1788695113675-ej586c",
@@ -2154,10 +2198,11 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Self-employed",
-    "updatedAt": "2026-12-15T11:10:19.873Z",
+    "updatedAt": "2026-12-16T11:56:33.389Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 4
+    "version": 5,
+    "lifeStatus": "Living"
   },
   {
     "id": "member-1788695113675-ev4ynl",
@@ -2196,10 +2241,11 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Self-employed",
-    "updatedAt": "2026-12-15T11:10:19.873Z",
+    "updatedAt": "2026-12-16T11:56:33.389Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 4
+    "version": 5,
+    "lifeStatus": "Living"
   },
   {
     "id": "member-1788695113675-nyd1kl",
@@ -2242,10 +2288,11 @@
     "photo": "",
     "course": "Finance",
     "employment": "Self-employed",
-    "updatedAt": "2026-12-15T11:10:19.873Z",
+    "updatedAt": "2026-12-16T11:56:33.389Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 4
+    "version": 5,
+    "lifeStatus": "Living"
   },
   {
     "id": "member-1788695113675-xm3iej",
@@ -2287,10 +2334,11 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Student",
-    "updatedAt": "2026-12-04T06:57:43.485Z",
+    "updatedAt": "2026-12-16T11:56:33.390Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 5
+    "version": 6,
+    "lifeStatus": "Living"
   },
   {
     "id": "member-1788707065190-8yz1f8",
@@ -2335,10 +2383,11 @@
     "photo": "",
     "course": "Finance",
     "employment": "Student",
-    "updatedAt": "2026-12-04T06:57:43.485Z",
+    "updatedAt": "2026-12-16T11:56:33.390Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 3
+    "version": 4,
+    "lifeStatus": "Living"
   },
   {
     "id": "member-1788707065190-bdw5zd",
@@ -2382,10 +2431,11 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Self-employed",
-    "updatedAt": "2026-12-04T06:57:43.485Z",
+    "updatedAt": "2026-12-16T11:56:33.390Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 3
+    "version": 4,
+    "lifeStatus": "Living"
   },
   {
     "id": "member-1788707065190-evjqm7",
@@ -2430,10 +2480,11 @@
     "photo": "",
     "course": "Finance",
     "employment": "Employed",
-    "updatedAt": "2026-12-04T06:57:43.485Z",
+    "updatedAt": "2026-12-16T11:56:33.390Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 4
+    "version": 5,
+    "lifeStatus": "Living"
   },
   {
     "id": "member-1788707065190-nb579a",
@@ -2477,10 +2528,11 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Self-employed",
-    "updatedAt": "2026-12-04T06:57:43.485Z",
+    "updatedAt": "2026-12-16T11:56:33.391Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 3
+    "version": 4,
+    "lifeStatus": "Living"
   },
   {
     "id": "member-1788707065191-cu94h7",
@@ -2521,11 +2573,12 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Student",
-    "updatedAt": "2026-12-04T07:53:47.351Z",
+    "updatedAt": "2026-12-16T11:56:33.391Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 6,
-    "recordId": "member-1788707065191-cu94h7"
+    "version": 7,
+    "recordId": "member-1788707065191-cu94h7",
+    "lifeStatus": "Living"
   },
   {
     "id": "member-1788707065191-cv0pi8",
@@ -2566,10 +2619,11 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Student",
-    "updatedAt": "2026-12-04T06:57:43.486Z",
+    "updatedAt": "2026-12-16T11:56:33.391Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 3
+    "version": 4,
+    "lifeStatus": "Living"
   },
   {
     "id": "member-1788707065191-fr54m9",
@@ -2610,10 +2664,11 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Student",
-    "updatedAt": "2026-12-04T06:57:43.486Z",
+    "updatedAt": "2026-12-16T11:56:33.392Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 3
+    "version": 4,
+    "lifeStatus": "Living"
   },
   {
     "id": "member-1788707065191-ldo7aa",
@@ -2654,10 +2709,11 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Student",
-    "updatedAt": "2026-12-04T06:57:43.486Z",
+    "updatedAt": "2026-12-16T11:56:33.392Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 3
+    "version": 4,
+    "lifeStatus": "Living"
   },
   {
     "id": "member-1788707065191-ueudp6",
@@ -2699,10 +2755,11 @@
     "photo": "",
     "course": "Medicine",
     "employment": "Student",
-    "updatedAt": "2026-12-04T06:57:43.486Z",
+    "updatedAt": "2026-12-16T11:56:33.392Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 3
+    "version": 4,
+    "lifeStatus": "Living"
   },
   {
     "id": "member-1788707065191-y5r802",
@@ -2746,10 +2803,11 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Student",
-    "updatedAt": "2026-12-04T06:57:43.486Z",
+    "updatedAt": "2026-12-16T11:56:33.392Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 4
+    "version": 5,
+    "lifeStatus": "Living"
   },
   {
     "id": "member-1788707065192-mrs9ae",
@@ -2790,10 +2848,11 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Student",
-    "updatedAt": "2026-12-04T06:57:43.486Z",
+    "updatedAt": "2026-12-16T11:56:33.393Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 3
+    "version": 4,
+    "lifeStatus": "Living"
   },
   {
     "id": "member-1788707065192-wpeb39",
@@ -2833,10 +2892,11 @@
     "residence": "Dar es Salaam",
     "historicalLocation": "",
     "photo": "",
-    "updatedAt": "2026-12-04T12:04:06.973Z",
+    "updatedAt": "2026-12-16T11:56:33.393Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 4
+    "version": 5,
+    "lifeStatus": "Living"
   },
   {
     "id": "member-1788724026755",
@@ -2883,10 +2943,11 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Not Recorded",
-    "updatedAt": "2026-12-04T06:57:43.487Z",
+    "updatedAt": "2026-12-16T11:56:33.393Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 3
+    "version": 4,
+    "lifeStatus": "Deceased"
   },
   {
     "id": "member-1788724145292",
@@ -2933,10 +2994,11 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Not Recorded",
-    "updatedAt": "2026-12-04T06:57:43.487Z",
+    "updatedAt": "2026-12-16T11:56:33.394Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 3
+    "version": 4,
+    "lifeStatus": "Deceased"
   },
   {
     "id": "member-1788724243367",
@@ -2983,11 +3045,12 @@
     "historicalLocation": "Died young before marrying.",
     "photo": "",
     "employment": "Not Recorded",
-    "updatedAt": "2026-12-01T08:16:21.986Z",
+    "updatedAt": "2026-12-16T11:56:33.394Z",
     "lastModifiedBy": "server_autosync",
     "biography": "Died young before marrying.",
-    "version": 3,
-    "narrative": "Died young before marrying."
+    "version": 4,
+    "narrative": "Died young before marrying.",
+    "lifeStatus": "Deceased"
   },
   {
     "id": "member-1788724348318",
@@ -3034,10 +3097,11 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Not Recorded",
-    "updatedAt": "2026-12-01T08:16:21.986Z",
+    "updatedAt": "2026-12-16T11:56:33.394Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 3
+    "version": 4,
+    "lifeStatus": "Deceased"
   },
   {
     "id": "member-1788724412483",
@@ -3084,10 +3148,11 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Not Recorded",
-    "updatedAt": "2026-11-26T19:28:08.338Z",
+    "updatedAt": "2026-12-16T11:56:33.394Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 2
+    "version": 3,
+    "lifeStatus": "Deceased"
   },
   {
     "id": "member-1788724535918",
@@ -3134,8 +3199,11 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Not Recorded",
-    "updatedAt": "2026-11-26T19:15:10.844Z",
-    "lastModifiedBy": "server_autosync"
+    "updatedAt": "2026-12-16T11:56:33.395Z",
+    "lastModifiedBy": "server_autosync",
+    "lifeStatus": "Deceased",
+    "biography": "",
+    "version": 2
   },
   {
     "id": "member-1788724661078",
@@ -3182,10 +3250,11 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Not Recorded",
-    "updatedAt": "2026-12-01T08:16:21.987Z",
+    "updatedAt": "2026-12-16T11:56:33.395Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 3
+    "version": 4,
+    "lifeStatus": "Deceased"
   },
   {
     "id": "member-1789667207840",
@@ -3224,10 +3293,11 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Not Recorded",
-    "updatedAt": "2026-12-15T11:10:19.883Z",
+    "updatedAt": "2026-12-16T11:56:33.395Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 4
+    "version": 5,
+    "lifeStatus": "Living"
   },
   {
     "id": "mremi",
@@ -3267,10 +3337,11 @@
     "photo": "",
     "employment": "Not Recorded",
     "narrative": "Direct lineage after NGOWI I.",
-    "updatedAt": "2026-12-04T12:04:06.974Z",
+    "updatedAt": "2026-12-16T11:56:33.396Z",
     "lastModifiedBy": "server_autosync",
     "biography": "Direct lineage after NGOWI I.",
-    "version": 3
+    "version": 4,
+    "lifeStatus": "Deceased"
   },
   {
     "id": "ngowi1",
@@ -3312,10 +3383,11 @@
     "narrative": "Known foundational ancestor of the recorded lineage.",
     "storedPhoto": "https://lh3.googleusercontent.com/d/1VkcDvgx9wEB-F1qMdfEgOHOERv_0T8hg",
     "photoUrl": "https://lh3.googleusercontent.com/d/1VkcDvgx9wEB-F1qMdfEgOHOERv_0T8hg",
-    "updatedAt": "2026-12-04T06:57:43.488Z",
+    "updatedAt": "2026-12-16T11:56:33.397Z",
     "lastModifiedBy": "server_autosync",
     "biography": "Known foundational ancestor of the recorded lineage.",
-    "version": 2
+    "version": 3,
+    "lifeStatus": "Deceased"
   },
   {
     "id": "nyange",
@@ -3355,10 +3427,11 @@
     "photo": "",
     "employment": "Not Recorded",
     "narrative": "Recorded predecessor of Siara and Maina.",
-    "updatedAt": "2026-12-04T12:04:06.975Z",
+    "updatedAt": "2026-12-16T11:56:33.397Z",
     "lastModifiedBy": "server_autosync",
     "biography": "Recorded predecessor of Siara and Maina.",
-    "version": 4
+    "version": 5,
+    "lifeStatus": "Deceased"
   },
   {
     "id": "siara",
@@ -3401,10 +3474,11 @@
     "photo": "",
     "employment": "Self-employed",
     "narrative": "Brother of Maina and founder of the Siara Branch.",
-    "updatedAt": "2026-11-27T11:27:50.315Z",
+    "updatedAt": "2026-12-16T11:56:33.397Z",
     "lastModifiedBy": "server_autosync",
     "biography": "Brother of Maina and founder of the Siara Branch.",
-    "version": 3
+    "version": 4,
+    "lifeStatus": "Deceased"
   },
   {
     "id": "member-1788353051545",
@@ -3453,13 +3527,14 @@
     "photo": "https://lh3.googleusercontent.com/d/1giZVtuvXlZG6WcDCZyMZ0jahsac5EEK2",
     "course": "Finance",
     "employment": "Retired",
-    "updatedAt": "2026-12-15T11:10:19.889Z",
+    "updatedAt": "2026-12-16T11:56:33.398Z",
     "lastModifiedBy": "server_autosync",
     "storedPhoto": "https://lh3.googleusercontent.com/d/1giZVtuvXlZG6WcDCZyMZ0jahsac5EEK2",
     "photoUrl": "https://lh3.googleusercontent.com/d/1giZVtuvXlZG6WcDCZyMZ0jahsac5EEK2",
-    "version": 19,
+    "version": 20,
     "biography": "",
-    "organization": "Government of Tanzania"
+    "organization": "Government of Tanzania",
+    "lifeStatus": "Living"
   },
   {
     "id": "member-1788354790047",
@@ -3510,10 +3585,11 @@
     "employment": "Self-employed",
     "storedPhoto": "https://peachpuff-nightingale-593563.hostingersite.com/wp-content/uploads/2026/09/WhatsApp-Image-2026-08-26-at-7.22.18-PM.jpeg",
     "photoUrl": "https://peachpuff-nightingale-593563.hostingersite.com/wp-content/uploads/2026/09/WhatsApp-Image-2026-08-26-at-7.22.18-PM.jpeg",
-    "updatedAt": "2026-12-15T11:10:19.891Z",
+    "updatedAt": "2026-12-16T11:56:33.398Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 3
+    "version": 4,
+    "lifeStatus": "Living"
   },
   {
     "id": "member-1788707065189-74k872",
@@ -3552,11 +3628,12 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Self-employed",
-    "updatedAt": "2026-12-04T06:57:43.489Z",
+    "updatedAt": "2026-12-16T11:56:33.399Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 8,
-    "recordId": "member-1788707065189-74k872"
+    "version": 9,
+    "recordId": "member-1788707065189-74k872",
+    "lifeStatus": "Living"
   },
   {
     "id": "CLAN-000160",
@@ -3603,10 +3680,11 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Employed",
-    "updatedAt": "2026-11-26T19:28:08.341Z",
+    "updatedAt": "2026-12-16T11:56:33.399Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 2
+    "version": 3,
+    "lifeStatus": "Living"
   },
   {
     "id": "CLAN-000159",
@@ -3649,10 +3727,11 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Employed",
-    "updatedAt": "2026-11-26T19:28:08.342Z",
+    "updatedAt": "2026-12-16T11:56:33.400Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 2
+    "version": 3,
+    "lifeStatus": "Living"
   },
   {
     "id": "CLAN-000158",
@@ -3698,10 +3777,11 @@
     "residence": "Kilimanjaro, Tanzania",
     "historicalLocation": "",
     "photo": "",
-    "updatedAt": "2026-12-04T06:57:43.489Z",
+    "updatedAt": "2026-12-16T11:56:33.400Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 3
+    "version": 4,
+    "lifeStatus": "Living"
   },
   {
     "id": "CLAN-000157",
@@ -3748,10 +3828,11 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Employed",
-    "updatedAt": "2026-12-04T06:57:43.489Z",
+    "updatedAt": "2026-12-16T11:56:33.400Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 3
+    "version": 4,
+    "lifeStatus": "Living"
   },
   {
     "id": "CLAN-000156",
@@ -3795,10 +3876,11 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Self Employed",
-    "updatedAt": "2026-12-04T06:57:43.489Z",
+    "updatedAt": "2026-12-16T11:56:33.400Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 3
+    "version": 4,
+    "lifeStatus": "Living"
   },
   {
     "id": "CLAN-000155",
@@ -3842,10 +3924,11 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Employed",
-    "updatedAt": "2026-12-04T06:57:43.489Z",
+    "updatedAt": "2026-12-16T11:56:33.401Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 3
+    "version": 4,
+    "lifeStatus": "Living"
   },
   {
     "id": "CLAN-000154",
@@ -3889,10 +3972,11 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Other",
-    "updatedAt": "2026-11-26T19:28:08.343Z",
+    "updatedAt": "2026-12-16T11:56:33.401Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 2
+    "version": 3,
+    "lifeStatus": "Living"
   },
   {
     "id": "CLAN-000153",
@@ -3936,10 +4020,11 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Business Owner",
-    "updatedAt": "2026-11-26T19:28:08.343Z",
+    "updatedAt": "2026-12-16T11:56:33.401Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 2
+    "version": 3,
+    "lifeStatus": "Living"
   },
   {
     "id": "CLAN-000152",
@@ -3983,10 +4068,11 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Employed",
-    "updatedAt": "2026-11-26T19:28:08.344Z",
+    "updatedAt": "2026-12-16T11:56:33.402Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 2
+    "version": 3,
+    "lifeStatus": "Living"
   },
   {
     "id": "CLAN-000151",
@@ -4029,10 +4115,11 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Other",
-    "updatedAt": "2026-11-26T19:28:08.344Z",
+    "updatedAt": "2026-12-16T11:56:33.402Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 2
+    "version": 3,
+    "lifeStatus": "Living"
   },
   {
     "id": "CLAN-000150",
@@ -4074,10 +4161,11 @@
     "residence": "Tanzania",
     "historicalLocation": "",
     "photo": "",
-    "updatedAt": "2026-11-26T19:28:08.344Z",
+    "updatedAt": "2026-12-16T11:56:33.402Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 2
+    "version": 3,
+    "lifeStatus": "Living"
   },
   {
     "id": "CLAN-000148",
@@ -4120,10 +4208,11 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Self Employed",
-    "updatedAt": "2026-11-26T19:28:08.345Z",
+    "updatedAt": "2026-12-16T11:56:33.402Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 2
+    "version": 3,
+    "lifeStatus": "Living"
   },
   {
     "id": "CLAN-000147",
@@ -4174,10 +4263,11 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "",
-    "updatedAt": "2026-12-15T11:10:19.896Z",
+    "updatedAt": "2026-12-16T11:56:33.403Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 309
+    "version": 310,
+    "lifeStatus": "Deceased"
   },
   {
     "id": "CLAN-000146",
@@ -4223,10 +4313,11 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Not Recorded",
-    "updatedAt": "2026-12-15T11:10:19.897Z",
+    "updatedAt": "2026-12-16T11:56:33.403Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 309
+    "version": 310,
+    "lifeStatus": "Deceased"
   },
   {
     "id": "CLAN-000145",
@@ -4271,11 +4362,12 @@
     "residence": "Masaera, Moshi, Kilimanjaro, Tanzania",
     "historicalLocation": "",
     "photo": "",
-    "updatedAt": "2026-12-15T11:10:19.898Z",
+    "updatedAt": "2026-12-16T11:56:33.403Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 309,
-    "employment": "Not Recorded"
+    "version": 310,
+    "employment": "Not Recorded",
+    "lifeStatus": "Deceased"
   },
   {
     "id": "CLAN-000143",
@@ -4320,11 +4412,12 @@
     "residence": "Kiteto, Arusha, Tanzania",
     "historicalLocation": "",
     "photo": "",
-    "updatedAt": "2026-12-15T11:10:19.899Z",
+    "updatedAt": "2026-12-16T11:56:33.404Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 309,
-    "employment": "Not Recorded"
+    "version": 310,
+    "employment": "Not Recorded",
+    "lifeStatus": "Deceased"
   },
   {
     "id": "CLAN-000142",
@@ -4376,10 +4469,11 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Self-employed",
-    "updatedAt": "2026-12-15T11:10:19.899Z",
+    "updatedAt": "2026-12-16T11:56:33.404Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 310
+    "version": 311,
+    "lifeStatus": "Living"
   },
   {
     "id": "CLAN-000141",
@@ -4431,10 +4525,11 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Self Employed",
-    "updatedAt": "2026-12-05T17:35:02.142Z",
+    "updatedAt": "2026-12-16T11:56:33.405Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 309
+    "version": 310,
+    "lifeStatus": "Living"
   },
   {
     "id": "CLAN-000140",
@@ -4486,10 +4581,11 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Self Employed",
-    "updatedAt": "2026-12-05T17:35:02.143Z",
+    "updatedAt": "2026-12-16T11:56:33.405Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 309
+    "version": 310,
+    "lifeStatus": "Living"
   },
   {
     "id": "CLAN-000139",
@@ -4535,10 +4631,11 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Self-employed",
-    "updatedAt": "2026-12-15T11:10:19.902Z",
+    "updatedAt": "2026-12-16T11:56:33.405Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 309
+    "version": 310,
+    "lifeStatus": "Living"
   },
   {
     "id": "CLAN-000138",
@@ -4580,10 +4677,11 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Employed",
-    "updatedAt": "2026-12-04T06:57:43.491Z",
+    "updatedAt": "2026-12-16T11:56:33.406Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 3
+    "version": 4,
+    "lifeStatus": "Living"
   },
   {
     "id": "CLAN-000137",
@@ -4625,10 +4723,11 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Self Employed",
-    "updatedAt": "2026-12-04T06:57:43.492Z",
+    "updatedAt": "2026-12-16T11:56:33.406Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 3
+    "version": 4,
+    "lifeStatus": "Living"
   },
   {
     "id": "CLAN-000136",
@@ -4670,10 +4769,11 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Self Employed",
-    "updatedAt": "2026-12-04T06:57:43.492Z",
+    "updatedAt": "2026-12-16T11:56:33.406Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 3
+    "version": 4,
+    "lifeStatus": "Living"
   },
   {
     "id": "CLAN-000135",
@@ -4711,11 +4811,12 @@
     "residence": "Arusha, Tanzania",
     "historicalLocation": "",
     "photo": "",
-    "updatedAt": "2026-12-15T11:10:19.911Z",
+    "updatedAt": "2026-12-16T11:56:33.407Z",
     "lastModifiedBy": "server_autosync",
     "employment": "Employed",
     "biography": "",
-    "version": 4
+    "version": 5,
+    "lifeStatus": "Living"
   },
   {
     "id": "CLAN-000134",
@@ -4735,7 +4836,7 @@
     "deathAge": "",
     "causeOfDeath": "Not Recorded",
     "fatherId": "member-1787988266228",
-    "motherId": "",
+    "motherId": "rec-1793886137310-hr3o1",
     "spouseId": "CLAN-000135",
     "siblingIds": [
       "CLAN-000117",
@@ -4761,10 +4862,11 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Not Recorded",
-    "updatedAt": "2026-12-15T11:10:19.911Z",
+    "updatedAt": "2026-12-16T11:56:33.407Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 309
+    "version": 311,
+    "lifeStatus": "Living"
   },
   {
     "id": "CLAN-000133",
@@ -4810,12 +4912,13 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Retired",
-    "updatedAt": "2026-12-15T11:10:19.912Z",
+    "updatedAt": "2026-12-16T11:56:33.407Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 311,
+    "version": 312,
     "course": "Vocational Training",
-    "organization": "TPC"
+    "organization": "TPC",
+    "lifeStatus": "Living"
   },
   {
     "id": "CLAN-000132",
@@ -4867,11 +4970,12 @@
     "historicalLocation": "Ordained priest of the Roman Catholic Church in the Diocese of Moshi in 1992. First catholic priest in the Siara-Maina clan and Maliti Family.",
     "photo": "",
     "employment": "Not Recorded",
-    "updatedAt": "2026-12-15T11:10:19.912Z",
+    "updatedAt": "2026-12-16T11:56:33.408Z",
     "lastModifiedBy": "server_autosync",
     "biography": "Ordained priest of the Roman Catholic Church in the Diocese of Moshi in 1992. First catholic priest in the Siara-Maina clan and Maliti Family.",
-    "version": 309,
-    "narrative": "Ordained priest of the Roman Catholic Church in the Diocese of Moshi in 1992. First catholic priest in the Siara-Maina clan and Maliti Family."
+    "version": 310,
+    "narrative": "Ordained priest of the Roman Catholic Church in the Diocese of Moshi in 1992. First catholic priest in the Siara-Maina clan and Maliti Family.",
+    "lifeStatus": "Living"
   },
   {
     "id": "CLAN-000131",
@@ -4922,11 +5026,12 @@
     "residence": "Masaera, Moshi, Kilimanjaro, Tanzania",
     "historicalLocation": "",
     "photo": "",
-    "updatedAt": "2026-12-15T11:10:19.913Z",
+    "updatedAt": "2026-12-16T11:56:33.408Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 310,
-    "employment": "Not Recorded"
+    "version": 311,
+    "employment": "Not Recorded",
+    "lifeStatus": "Living"
   },
   {
     "id": "CLAN-000130",
@@ -4969,10 +5074,11 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Self-employed",
-    "updatedAt": "2026-11-28T18:28:35.109Z",
+    "updatedAt": "2026-12-16T11:56:33.409Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 4
+    "version": 5,
+    "lifeStatus": "Deceased"
   },
   {
     "id": "CLAN-000129",
@@ -5015,10 +5121,11 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Self Employed",
-    "updatedAt": "2026-12-05T17:35:02.149Z",
+    "updatedAt": "2026-12-16T11:56:33.409Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 309
+    "version": 310,
+    "lifeStatus": "Living"
   },
   {
     "id": "CLAN-000128",
@@ -5061,10 +5168,11 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Self Employed",
-    "updatedAt": "2026-12-05T17:35:02.149Z",
+    "updatedAt": "2026-12-16T11:56:33.409Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 309
+    "version": 310,
+    "lifeStatus": "Living"
   },
   {
     "id": "CLAN-000126",
@@ -5107,10 +5215,11 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Self Employed",
-    "updatedAt": "2026-12-05T17:35:02.149Z",
+    "updatedAt": "2026-12-16T11:56:33.410Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 309
+    "version": 310,
+    "lifeStatus": "Living"
   },
   {
     "id": "CLAN-000125",
@@ -5155,10 +5264,11 @@
     "residence": "Moshi, Kilimanjaro, Tanzania",
     "historicalLocation": "",
     "photo": "",
-    "updatedAt": "2026-12-05T17:35:02.150Z",
+    "updatedAt": "2026-12-16T11:56:33.410Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 308
+    "version": 309,
+    "lifeStatus": "Deceased"
   },
   {
     "id": "CLAN-000124",
@@ -5205,10 +5315,11 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Employed",
-    "updatedAt": "2026-12-04T06:57:43.493Z",
+    "updatedAt": "2026-12-16T11:56:33.410Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 3
+    "version": 4,
+    "lifeStatus": "Living"
   },
   {
     "id": "CLAN-000123",
@@ -5255,10 +5366,11 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Business Owner",
-    "updatedAt": "2026-12-04T06:57:43.494Z",
+    "updatedAt": "2026-12-16T11:56:33.411Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 3
+    "version": 4,
+    "lifeStatus": "Living"
   },
   {
     "id": "CLAN-000122",
@@ -5305,10 +5417,11 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Employed",
-    "updatedAt": "2026-12-04T06:57:43.494Z",
+    "updatedAt": "2026-12-16T11:56:33.411Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 3
+    "version": 4,
+    "lifeStatus": "Living"
   },
   {
     "id": "CLAN-000121",
@@ -5354,10 +5467,11 @@
     "residence": "Marawe- Kyura, Moshi Vijijini, Kilimanjaro, Tanzania",
     "historicalLocation": "",
     "photo": "",
-    "updatedAt": "2026-12-04T06:57:43.494Z",
+    "updatedAt": "2026-12-16T11:56:33.411Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 3
+    "version": 4,
+    "lifeStatus": "Living"
   },
   {
     "id": "CLAN-000117",
@@ -5382,7 +5496,8 @@
     "siblingIds": [
       "CLAN-000111",
       "CLAN-000113",
-      "CLAN-000116"
+      "CLAN-000116",
+      "CLAN-000134"
     ],
     "maritalStatus": "Single",
     "education": "Bachelor Degree",
@@ -5400,10 +5515,11 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Business Owner",
-    "updatedAt": "2026-12-04T06:57:43.494Z",
+    "updatedAt": "2026-12-16T11:56:33.412Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 3
+    "version": 5,
+    "lifeStatus": "Living"
   },
   {
     "id": "CLAN-000116",
@@ -5446,10 +5562,11 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Employed",
-    "updatedAt": "2026-12-04T06:57:43.494Z",
+    "updatedAt": "2026-12-16T11:56:33.412Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 3
+    "version": 4,
+    "lifeStatus": "Living"
   },
   {
     "id": "CLAN-000115",
@@ -5490,10 +5607,11 @@
     "employment": "Business Owner",
     "storedPhoto": "https://peachpuff-nightingale-593563.hostingersite.com/wp-content/uploads/2026/09/20260902_1244131.jpg",
     "photoUrl": "https://peachpuff-nightingale-593563.hostingersite.com/wp-content/uploads/2026/09/20260902_1244131.jpg",
-    "updatedAt": "2026-12-04T06:57:43.494Z",
+    "updatedAt": "2026-12-16T11:56:33.412Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 2
+    "version": 3,
+    "lifeStatus": "Living"
   },
   {
     "id": "CLAN-000114",
@@ -5536,10 +5654,11 @@
     "employment": "Retired",
     "storedPhoto": "https://peachpuff-nightingale-593563.hostingersite.com/wp-content/uploads/2026/09/20260902_1244231.jpg",
     "photoUrl": "https://peachpuff-nightingale-593563.hostingersite.com/wp-content/uploads/2026/09/20260902_1244231.jpg",
-    "updatedAt": "2026-12-04T06:57:43.494Z",
+    "updatedAt": "2026-12-16T11:56:33.412Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 3
+    "version": 4,
+    "lifeStatus": "Living"
   },
   {
     "id": "CLAN-000113",
@@ -5584,10 +5703,11 @@
     "employment": "Employed",
     "storedPhoto": "https://peachpuff-nightingale-593563.hostingersite.com/wp-content/uploads/2026/09/1001330014.jpg",
     "photoUrl": "https://peachpuff-nightingale-593563.hostingersite.com/wp-content/uploads/2026/09/1001330014.jpg",
-    "updatedAt": "2026-12-04T06:57:43.495Z",
+    "updatedAt": "2026-12-16T11:56:33.412Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 3
+    "version": 4,
+    "lifeStatus": "Living"
   },
   {
     "id": "CLAN-000111",
@@ -5632,10 +5752,11 @@
     "employment": "Employed",
     "storedPhoto": "https://peachpuff-nightingale-593563.hostingersite.com/wp-content/uploads/2026/09/DSC_0487.jpg",
     "photoUrl": "https://peachpuff-nightingale-593563.hostingersite.com/wp-content/uploads/2026/09/DSC_0487.jpg",
-    "updatedAt": "2026-12-04T06:57:43.495Z",
+    "updatedAt": "2026-12-16T11:56:33.413Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 3
+    "version": 4,
+    "lifeStatus": "Living"
   },
   {
     "id": "CLAN-000110",
@@ -5676,10 +5797,11 @@
     "employment": "Employed",
     "storedPhoto": "https://peachpuff-nightingale-593563.hostingersite.com/wp-content/uploads/2026/08/8bb56c6d-d5d5-4366-8f10-a1233b759995-1_all_219.jpg",
     "photoUrl": "https://peachpuff-nightingale-593563.hostingersite.com/wp-content/uploads/2026/08/8bb56c6d-d5d5-4366-8f10-a1233b759995-1_all_219.jpg",
-    "updatedAt": "2026-12-04T06:57:43.495Z",
+    "updatedAt": "2026-12-16T11:56:33.413Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 2
+    "version": 3,
+    "lifeStatus": "Living"
   },
   {
     "id": "CLAN-000105",
@@ -5727,10 +5849,11 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Business Owner",
-    "updatedAt": "2026-12-05T17:35:02.155Z",
+    "updatedAt": "2026-12-16T11:56:33.413Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 309
+    "version": 310,
+    "lifeStatus": "Living"
   },
   {
     "id": "CLAN-000104",
@@ -5778,10 +5901,11 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Retired",
-    "updatedAt": "2026-12-05T17:35:02.156Z",
+    "updatedAt": "2026-12-16T11:56:33.413Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 309
+    "version": 310,
+    "lifeStatus": "Living"
   },
   {
     "id": "CLAN-000103",
@@ -5829,10 +5953,11 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Business Owner",
-    "updatedAt": "2026-12-05T17:35:02.157Z",
+    "updatedAt": "2026-12-16T11:56:33.414Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 309
+    "version": 310,
+    "lifeStatus": "Living"
   },
   {
     "id": "CLAN-000102",
@@ -5874,10 +5999,11 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Business Owner",
-    "updatedAt": "2026-12-05T17:35:02.157Z",
+    "updatedAt": "2026-12-16T11:56:33.414Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 309
+    "version": 310,
+    "lifeStatus": "Living"
   },
   {
     "id": "CLAN-000101",
@@ -5919,12 +6045,13 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Employed",
-    "updatedAt": "2026-12-15T11:10:19.927Z",
+    "updatedAt": "2026-12-16T11:56:33.414Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 310,
+    "version": 311,
     "course": "Medical Asistant",
-    "organization": "Government"
+    "organization": "Government",
+    "lifeStatus": "Living"
   },
   {
     "id": "CLAN-000100",
@@ -5966,10 +6093,11 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Student",
-    "updatedAt": "2026-12-05T17:35:02.158Z",
+    "updatedAt": "2026-12-16T11:56:33.415Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 309
+    "version": 310,
+    "lifeStatus": "Living"
   },
   {
     "id": "CLAN-000099",
@@ -6017,10 +6145,11 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Retired",
-    "updatedAt": "2026-12-04T06:57:43.496Z",
+    "updatedAt": "2026-12-16T11:56:33.415Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 4
+    "version": 5,
+    "lifeStatus": "Living"
   },
   {
     "id": "CLAN-000098",
@@ -6068,10 +6197,11 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Retired",
-    "updatedAt": "2026-12-05T17:35:02.159Z",
+    "updatedAt": "2026-12-16T11:56:33.416Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 309
+    "version": 310,
+    "lifeStatus": "Living"
   },
   {
     "id": "CLAN-000096",
@@ -6115,11 +6245,12 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Student",
-    "updatedAt": "2026-12-01T12:49:04.653Z",
+    "updatedAt": "2026-12-16T11:56:33.416Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 5,
-    "recordId": "CLAN-000096"
+    "version": 6,
+    "recordId": "CLAN-000096",
+    "lifeStatus": "Living"
   },
   {
     "id": "CLAN-000095",
@@ -6163,11 +6294,12 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Student",
-    "updatedAt": "2026-12-01T12:49:04.653Z",
+    "updatedAt": "2026-12-16T11:56:33.416Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 5,
-    "recordId": "CLAN-000095"
+    "version": 6,
+    "recordId": "CLAN-000095",
+    "lifeStatus": "Living"
   },
   {
     "id": "CLAN-000094",
@@ -6211,11 +6343,12 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Business Owner",
-    "updatedAt": "2026-12-01T12:49:04.654Z",
+    "updatedAt": "2026-12-16T11:56:33.417Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 5,
-    "recordId": "CLAN-000094"
+    "version": 6,
+    "recordId": "CLAN-000094",
+    "lifeStatus": "Living"
   },
   {
     "id": "CLAN-000093",
@@ -6259,11 +6392,12 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Business Owner",
-    "updatedAt": "2026-12-01T12:49:04.654Z",
+    "updatedAt": "2026-12-16T11:56:33.417Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 5,
-    "recordId": "CLAN-000093"
+    "version": 6,
+    "recordId": "CLAN-000093",
+    "lifeStatus": "Living"
   },
   {
     "id": "CLAN-000092",
@@ -6307,11 +6441,12 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Student",
-    "updatedAt": "2026-12-01T12:49:04.654Z",
+    "updatedAt": "2026-12-16T11:56:33.418Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 5,
-    "recordId": "CLAN-000092"
+    "version": 6,
+    "recordId": "CLAN-000092",
+    "lifeStatus": "Living"
   },
   {
     "id": "CLAN-000090",
@@ -6359,10 +6494,11 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Employed",
-    "updatedAt": "2026-12-05T17:35:02.162Z",
+    "updatedAt": "2026-12-16T11:56:33.418Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 309
+    "version": 310,
+    "lifeStatus": "Living"
   },
   {
     "id": "CLAN-000089",
@@ -6405,10 +6541,11 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Student",
-    "updatedAt": "2026-11-26T19:28:08.359Z",
+    "updatedAt": "2026-12-16T11:56:33.418Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 2
+    "version": 3,
+    "lifeStatus": "Living"
   },
   {
     "id": "CLAN-000088",
@@ -6451,10 +6588,11 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Student",
-    "updatedAt": "2026-11-26T19:28:08.360Z",
+    "updatedAt": "2026-12-16T11:56:33.419Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 2
+    "version": 3,
+    "lifeStatus": "Living"
   },
   {
     "id": "CLAN-000087",
@@ -6497,10 +6635,11 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Student",
-    "updatedAt": "2026-11-26T19:28:08.360Z",
+    "updatedAt": "2026-12-16T11:56:33.419Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 2
+    "version": 3,
+    "lifeStatus": "Living"
   },
   {
     "id": "CLAN-000086",
@@ -6543,10 +6682,11 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Business Owner",
-    "updatedAt": "2026-11-26T19:28:08.360Z",
+    "updatedAt": "2026-12-16T11:56:33.419Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 2
+    "version": 3,
+    "lifeStatus": "Living"
   },
   {
     "id": "CLAN-000085",
@@ -6585,10 +6725,11 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Business Owner",
-    "updatedAt": "2026-12-04T08:00:10.564Z",
+    "updatedAt": "2026-12-16T11:56:33.419Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 3
+    "version": 4,
+    "lifeStatus": "Living"
   },
   {
     "id": "CLAN-000084",
@@ -6636,10 +6777,11 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Retired",
-    "updatedAt": "2026-12-05T17:35:02.166Z",
+    "updatedAt": "2026-12-16T11:56:33.420Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 309
+    "version": 310,
+    "lifeStatus": "Living"
   },
   {
     "id": "CLAN-000083",
@@ -6683,10 +6825,11 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Employed",
-    "updatedAt": "2026-11-26T19:28:08.361Z",
+    "updatedAt": "2026-12-16T11:56:33.420Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 2
+    "version": 3,
+    "lifeStatus": "Living"
   },
   {
     "id": "CLAN-000080",
@@ -6729,10 +6872,11 @@
     "residence": "Masaera kati, Moshi Vijijini, Kilimanjaro, Tanzania",
     "historicalLocation": "",
     "photo": "",
-    "updatedAt": "2026-11-26T19:28:08.361Z",
+    "updatedAt": "2026-12-16T11:56:33.420Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 2
+    "version": 3,
+    "lifeStatus": "Living"
   },
   {
     "id": "CLAN-000079",
@@ -6774,10 +6918,11 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Student",
-    "updatedAt": "2026-11-26T19:28:08.361Z",
+    "updatedAt": "2026-12-16T11:56:33.421Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 2
+    "version": 3,
+    "lifeStatus": "Living"
   },
   {
     "id": "CLAN-000078",
@@ -6819,10 +6964,11 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Self Employed",
-    "updatedAt": "2026-11-26T19:28:08.362Z",
+    "updatedAt": "2026-12-16T11:56:33.421Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 2
+    "version": 3,
+    "lifeStatus": "Living"
   },
   {
     "id": "CLAN-000077",
@@ -6864,10 +7010,11 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Business Owner",
-    "updatedAt": "2026-11-26T19:28:08.362Z",
+    "updatedAt": "2026-12-16T11:56:33.421Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 2
+    "version": 3,
+    "lifeStatus": "Living"
   },
   {
     "id": "CLAN-000076",
@@ -6911,10 +7058,11 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Employed",
-    "updatedAt": "2026-12-04T06:57:43.499Z",
+    "updatedAt": "2026-12-16T11:56:33.421Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 3
+    "version": 4,
+    "lifeStatus": "Living"
   },
   {
     "id": "CLAN-000075",
@@ -6956,10 +7104,11 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Student",
-    "updatedAt": "2026-11-26T19:28:08.362Z",
+    "updatedAt": "2026-12-16T11:56:33.422Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 2
+    "version": 3,
+    "lifeStatus": "Living"
   },
   {
     "id": "CLAN-000074",
@@ -7001,10 +7150,11 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Student",
-    "updatedAt": "2026-11-26T19:28:08.363Z",
+    "updatedAt": "2026-12-16T11:56:33.422Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 2
+    "version": 3,
+    "lifeStatus": "Living"
   },
   {
     "id": "CLAN-000073",
@@ -7046,10 +7196,11 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Student",
-    "updatedAt": "2026-11-26T19:28:08.363Z",
+    "updatedAt": "2026-12-16T11:56:33.422Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 2
+    "version": 3,
+    "lifeStatus": "Living"
   },
   {
     "id": "CLAN-000069",
@@ -7093,10 +7244,11 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Business Owner",
-    "updatedAt": "2026-12-04T06:57:43.499Z",
+    "updatedAt": "2026-12-16T11:56:33.422Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 3
+    "version": 4,
+    "lifeStatus": "Living"
   },
   {
     "id": "CLAN-000068",
@@ -7137,8 +7289,11 @@
     "employment": "Business Owner",
     "storedPhoto": "https://peachpuff-nightingale-593563.hostingersite.com/wp-content/uploads/2026/08/IMG_9709.jpeg",
     "photoUrl": "https://peachpuff-nightingale-593563.hostingersite.com/wp-content/uploads/2026/08/IMG_9709.jpeg",
-    "updatedAt": "2026-11-24T11:07:24.201Z",
-    "lastModifiedBy": "server_autosync"
+    "updatedAt": "2026-12-16T11:56:33.423Z",
+    "lastModifiedBy": "server_autosync",
+    "lifeStatus": "Living",
+    "biography": "",
+    "version": 2
   },
   {
     "id": "CLAN-000065",
@@ -7182,10 +7337,11 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Business Owner",
-    "updatedAt": "2026-11-26T19:28:08.364Z",
+    "updatedAt": "2026-12-16T11:56:33.423Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 2
+    "version": 3,
+    "lifeStatus": "Living"
   },
   {
     "id": "CLAN-000064",
@@ -7234,10 +7390,11 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Retired",
-    "updatedAt": "2026-12-05T17:35:02.176Z",
+    "updatedAt": "2026-12-16T11:56:33.423Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 310
+    "version": 311,
+    "lifeStatus": "Living"
   },
   {
     "id": "CLAN-000063",
@@ -7281,10 +7438,11 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Employed",
-    "updatedAt": "2026-11-26T19:28:08.364Z",
+    "updatedAt": "2026-12-16T11:56:33.424Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 2
+    "version": 3,
+    "lifeStatus": "Living"
   },
   {
     "id": "CLAN-000062",
@@ -7328,10 +7486,11 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Self Employed",
-    "updatedAt": "2026-11-26T19:28:08.364Z",
+    "updatedAt": "2026-12-16T11:56:33.424Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 2
+    "version": 3,
+    "lifeStatus": "Living"
   },
   {
     "id": "CLAN-000059",
@@ -7375,10 +7534,11 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Employed",
-    "updatedAt": "2026-11-26T19:28:08.365Z",
+    "updatedAt": "2026-12-16T11:56:33.424Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 2
+    "version": 3,
+    "lifeStatus": "Living"
   },
   {
     "id": "CLAN-000057",
@@ -7422,10 +7582,11 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Employed",
-    "updatedAt": "2026-11-26T19:28:08.365Z",
+    "updatedAt": "2026-12-16T11:56:33.425Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 2
+    "version": 3,
+    "lifeStatus": "Living"
   },
   {
     "id": "CLAN-000056",
@@ -7469,10 +7630,11 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Employed",
-    "updatedAt": "2026-11-26T19:28:08.365Z",
+    "updatedAt": "2026-12-16T11:56:33.425Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 2
+    "version": 3,
+    "lifeStatus": "Living"
   },
   {
     "id": "CLAN-000053",
@@ -7513,10 +7675,11 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Student",
-    "updatedAt": "2026-12-04T06:57:43.501Z",
+    "updatedAt": "2026-12-16T11:56:33.425Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 3
+    "version": 4,
+    "lifeStatus": "Living"
   },
   {
     "id": "CLAN-000050",
@@ -7557,10 +7720,11 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Student",
-    "updatedAt": "2026-12-04T06:57:43.501Z",
+    "updatedAt": "2026-12-16T11:56:33.426Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 3
+    "version": 4,
+    "lifeStatus": "Living"
   },
   {
     "id": "CLAN-000047",
@@ -7601,17 +7765,18 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "",
-    "updatedAt": "2026-12-04T06:57:43.501Z",
+    "updatedAt": "2026-12-16T11:56:33.426Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 9,
+    "version": 10,
     "storedPhoto": "",
     "photoUrl": "",
     "recordId": "CLAN-000047",
     "createdAt": "2026-11-26T19:29:51.748Z",
     "createdBy": "deodatusmaliti2@gmail.com",
     "active": true,
-    "deleted": false
+    "deleted": false,
+    "lifeStatus": "Deceased"
   },
   {
     "id": "CLAN-000045",
@@ -7652,10 +7817,11 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Retired",
-    "updatedAt": "2026-12-15T11:10:19.949Z",
+    "updatedAt": "2026-12-16T11:56:33.427Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 310
+    "version": 311,
+    "lifeStatus": "Living"
   },
   {
     "id": "CLAN-000042",
@@ -7701,10 +7867,11 @@
     "employment": "Business Owner",
     "storedPhoto": "https://peachpuff-nightingale-593563.hostingersite.com/wp-content/uploads/2026/08/Violla.png",
     "photoUrl": "https://peachpuff-nightingale-593563.hostingersite.com/wp-content/uploads/2026/08/Violla.png",
-    "updatedAt": "2026-12-04T06:57:43.501Z",
+    "updatedAt": "2026-12-16T11:56:33.427Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 3
+    "version": 4,
+    "lifeStatus": "Living"
   },
   {
     "id": "CLAN-000041",
@@ -7750,10 +7917,11 @@
     "employment": "Business Owner",
     "storedPhoto": "https://peachpuff-nightingale-593563.hostingersite.com/wp-content/uploads/2026/08/IMG_8799.jpeg",
     "photoUrl": "https://peachpuff-nightingale-593563.hostingersite.com/wp-content/uploads/2026/08/IMG_8799.jpeg",
-    "updatedAt": "2026-12-04T06:57:43.502Z",
+    "updatedAt": "2026-12-16T11:56:33.428Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 3
+    "version": 4,
+    "lifeStatus": "Living"
   },
   {
     "id": "CLAN-000040",
@@ -7799,10 +7967,11 @@
     "employment": "Student",
     "storedPhoto": "https://peachpuff-nightingale-593563.hostingersite.com/wp-content/uploads/2026/08/IMG_3467.jpeg",
     "photoUrl": "https://peachpuff-nightingale-593563.hostingersite.com/wp-content/uploads/2026/08/IMG_3467.jpeg",
-    "updatedAt": "2026-12-04T06:57:43.502Z",
+    "updatedAt": "2026-12-16T11:56:33.429Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 3
+    "version": 4,
+    "lifeStatus": "Living"
   },
   {
     "id": "CLAN-000039",
@@ -7848,10 +8017,11 @@
     "employment": "Employed",
     "storedPhoto": "https://peachpuff-nightingale-593563.hostingersite.com/wp-content/uploads/2026/08/Laura.jpeg",
     "photoUrl": "https://peachpuff-nightingale-593563.hostingersite.com/wp-content/uploads/2026/08/Laura.jpeg",
-    "updatedAt": "2026-12-04T06:57:43.502Z",
+    "updatedAt": "2026-12-16T11:56:33.429Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 3
+    "version": 4,
+    "lifeStatus": "Living"
   },
   {
     "id": "CLAN-000038",
@@ -7897,10 +8067,11 @@
     "employment": "Employed",
     "storedPhoto": "https://peachpuff-nightingale-593563.hostingersite.com/wp-content/uploads/2026/08/thomas.jpeg",
     "photoUrl": "https://peachpuff-nightingale-593563.hostingersite.com/wp-content/uploads/2026/08/thomas.jpeg",
-    "updatedAt": "2026-12-04T06:57:43.502Z",
+    "updatedAt": "2026-12-16T11:56:33.430Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 3
+    "version": 4,
+    "lifeStatus": "Living"
   },
   {
     "id": "CLAN-000037",
@@ -7943,10 +8114,11 @@
     "employment": "Business Owner",
     "storedPhoto": "https://peachpuff-nightingale-593563.hostingersite.com/wp-content/uploads/2026/08/USA_VISA_MALITI.jpg.jpeg",
     "photoUrl": "https://peachpuff-nightingale-593563.hostingersite.com/wp-content/uploads/2026/08/USA_VISA_MALITI.jpg.jpeg",
-    "updatedAt": "2026-12-04T06:57:43.502Z",
+    "updatedAt": "2026-12-16T11:56:33.431Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 3
+    "version": 4,
+    "lifeStatus": "Living"
   },
   {
     "id": "CLAN-000036",
@@ -7993,10 +8165,11 @@
     "historicalLocation": "",
     "photo": "",
     "employment": "Self Employed",
-    "updatedAt": "2026-12-04T06:57:43.502Z",
+    "updatedAt": "2026-12-16T11:56:33.432Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 3
+    "version": 4,
+    "lifeStatus": "Living"
   },
   {
     "id": "CLAN-000032",
@@ -8046,10 +8219,11 @@
     "employment": "Business Owner",
     "storedPhoto": "https://peachpuff-nightingale-593563.hostingersite.com/wp-content/uploads/2026/08/WhatsApp-Image-2026-08-16-at-4.55.19-PM.jpeg",
     "photoUrl": "https://peachpuff-nightingale-593563.hostingersite.com/wp-content/uploads/2026/08/WhatsApp-Image-2026-08-16-at-4.55.19-PM.jpeg",
-    "updatedAt": "2026-12-05T17:35:02.184Z",
+    "updatedAt": "2026-12-16T11:56:33.432Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 309
+    "version": 310,
+    "lifeStatus": "Living"
   },
   {
     "id": "CLAN-000031",
@@ -8093,10 +8267,11 @@
     "employment": "Employed",
     "storedPhoto": "https://peachpuff-nightingale-593563.hostingersite.com/wp-content/uploads/2026/08/1000732465.jpg",
     "photoUrl": "https://peachpuff-nightingale-593563.hostingersite.com/wp-content/uploads/2026/08/1000732465.jpg",
-    "updatedAt": "2026-12-04T06:57:43.503Z",
+    "updatedAt": "2026-12-16T11:56:33.432Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 3
+    "version": 4,
+    "lifeStatus": "Living"
   },
   {
     "id": "CLAN-000030",
@@ -8140,10 +8315,11 @@
     "employment": "Employed",
     "storedPhoto": "https://peachpuff-nightingale-593563.hostingersite.com/wp-content/uploads/2026/08/3115d7bf-afbf-4983-b393-cdde187ea112-1_all_1135.jpg",
     "photoUrl": "https://peachpuff-nightingale-593563.hostingersite.com/wp-content/uploads/2026/08/3115d7bf-afbf-4983-b393-cdde187ea112-1_all_1135.jpg",
-    "updatedAt": "2026-12-04T06:57:43.503Z",
+    "updatedAt": "2026-12-16T11:56:33.433Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 3
+    "version": 4,
+    "lifeStatus": "Living"
   },
   {
     "id": "CLAN-000029",
@@ -8187,10 +8363,11 @@
     "employment": "Student",
     "storedPhoto": "https://peachpuff-nightingale-593563.hostingersite.com/wp-content/uploads/2026/08/3115d7bf-afbf-4983-b393-cdde187ea112-1_all_842.jpg",
     "photoUrl": "https://peachpuff-nightingale-593563.hostingersite.com/wp-content/uploads/2026/08/3115d7bf-afbf-4983-b393-cdde187ea112-1_all_842.jpg",
-    "updatedAt": "2026-12-04T06:57:43.503Z",
+    "updatedAt": "2026-12-16T11:56:33.433Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 3
+    "version": 4,
+    "lifeStatus": "Living"
   },
   {
     "id": "CLAN-000024",
@@ -8231,10 +8408,11 @@
     "employment": "Self Employed",
     "storedPhoto": "https://peachpuff-nightingale-593563.hostingersite.com/wp-content/uploads/2026/08/1000099321.jpg",
     "photoUrl": "https://peachpuff-nightingale-593563.hostingersite.com/wp-content/uploads/2026/08/1000099321.jpg",
-    "updatedAt": "2026-12-04T06:57:43.503Z",
+    "updatedAt": "2026-12-16T11:56:33.433Z",
     "lastModifiedBy": "server_autosync",
     "biography": "",
-    "version": 2
+    "version": 3,
+    "lifeStatus": "Living"
   },
   {
     "id": "rec-1793889118479-xec1j",
@@ -8274,14 +8452,14 @@
     "narrative": "",
     "photo": "",
     "storedPhoto": "",
-    "version": 3,
+    "version": 4,
     "active": true,
     "deleted": false,
     "deletedAt": null,
     "createdBy": "server_autosync",
     "lastModifiedBy": "server_autosync",
     "createdAt": "2026-11-06T08:11:18.656Z",
-    "updatedAt": "2026-12-04T06:57:43.503Z",
+    "updatedAt": "2026-12-16T11:56:33.434Z",
     "employer": "",
     "residence": "Kilema Masaera",
     "pob": "Legho Kilema",
@@ -8289,7 +8467,8 @@
     "employmentStatus": "Not Recorded",
     "historicalLocation": "",
     "biography": "",
-    "familyClan": "Maliti Family"
+    "familyClan": "Maliti Family",
+    "lifeStatus": "Living"
   },
   {
     "id": "rec-1793463523324-gl6lv",
@@ -8331,14 +8510,14 @@
     "narrative": "",
     "photo": "",
     "storedPhoto": "",
-    "version": 3,
+    "version": 4,
     "active": true,
     "deleted": false,
     "deletedAt": null,
     "createdBy": "server_autosync",
     "lastModifiedBy": "server_autosync",
     "createdAt": "2026-11-06T08:11:18.660Z",
-    "updatedAt": "2026-12-04T06:57:43.504Z",
+    "updatedAt": "2026-12-16T11:56:33.434Z",
     "employer": "",
     "residence": "Moshi KCMC",
     "pob": "Kilema Masaera",
@@ -8346,7 +8525,8 @@
     "employmentStatus": "Self-employed",
     "historicalLocation": "",
     "biography": "",
-    "familyClan": "Maliti Family"
+    "familyClan": "Maliti Family",
+    "lifeStatus": "Living"
   },
   {
     "id": "rec-1793886137310-hr3o1",
@@ -8386,14 +8566,14 @@
     "narrative": "",
     "photo": "",
     "storedPhoto": "",
-    "version": 3,
+    "version": 4,
     "active": true,
     "deleted": false,
     "deletedAt": null,
     "createdBy": "server_autosync",
     "lastModifiedBy": "server_autosync",
     "createdAt": "2026-11-06T08:11:18.660Z",
-    "updatedAt": "2026-12-15T11:10:19.952Z",
+    "updatedAt": "2026-12-16T11:56:33.435Z",
     "employer": "",
     "residence": "Kilema Masaera",
     "pob": "Kilema Masaera",
@@ -8401,7 +8581,8 @@
     "employmentStatus": "Not Recorded",
     "historicalLocation": "",
     "biography": "",
-    "familyClan": "Maliti Family"
+    "familyClan": "Maliti Family",
+    "lifeStatus": "Deceased"
   },
   {
     "id": "rec-1793888607518-zltky",
@@ -8441,14 +8622,14 @@
     "narrative": "",
     "photo": "",
     "storedPhoto": "",
-    "version": 3,
+    "version": 4,
     "active": true,
     "deleted": false,
     "deletedAt": null,
     "createdBy": "server_autosync",
     "lastModifiedBy": "server_autosync",
     "createdAt": "2026-11-06T08:11:18.660Z",
-    "updatedAt": "2026-12-15T11:10:19.952Z",
+    "updatedAt": "2026-12-16T11:56:33.435Z",
     "employer": "Government of Tanzania",
     "residence": "Arusha",
     "pob": "Kilema Masaera",
@@ -8456,7 +8637,8 @@
     "employmentStatus": "Retired",
     "historicalLocation": "",
     "biography": "",
-    "familyClan": "Maliti Family"
+    "familyClan": "Maliti Family",
+    "lifeStatus": "Living"
   },
   {
     "id": "rec-1795779798026-5rk44",
@@ -8496,14 +8678,14 @@
     "narrative": "",
     "photo": "",
     "storedPhoto": "",
-    "version": 2,
+    "version": 3,
     "active": true,
     "deleted": false,
     "deletedAt": null,
     "createdBy": "server_autosync",
     "lastModifiedBy": "server_autosync",
     "createdAt": "2026-11-28T18:28:35.124Z",
-    "updatedAt": "2026-12-04T12:04:06.995Z",
+    "updatedAt": "2026-12-16T11:56:33.435Z",
     "employer": "",
     "residence": "",
     "pob": "Kilema",
@@ -8511,7 +8693,8 @@
     "employmentStatus": "Not Recorded",
     "historicalLocation": "",
     "biography": "",
-    "familyClan": "Maina Branch"
+    "familyClan": "Maina Branch",
+    "lifeStatus": "Deceased"
   },
   {
     "id": "CLAN-000280",
@@ -8551,14 +8734,14 @@
     "narrative": "",
     "photo": "",
     "storedPhoto": "",
-    "version": 4,
+    "version": 5,
     "active": true,
     "deleted": false,
     "deletedAt": null,
     "createdBy": "server_autosync",
     "lastModifiedBy": "server_autosync",
     "createdAt": "2026-11-28T18:28:35.124Z",
-    "updatedAt": "2026-12-04T12:04:06.996Z",
+    "updatedAt": "2026-12-16T11:56:33.436Z",
     "employer": "",
     "residence": "Arusha",
     "pob": "Kilema Masaera",
@@ -8566,7 +8749,8 @@
     "employmentStatus": "Not Recorded",
     "historicalLocation": "",
     "biography": "",
-    "familyClan": "Maliti Family"
+    "familyClan": "Maliti Family",
+    "lifeStatus": "Living"
   },
   {
     "id": "rec-1796026023605-bzdm9",
@@ -8608,14 +8792,14 @@
     "narrative": "",
     "photo": "",
     "storedPhoto": "",
-    "version": 4,
+    "version": 5,
     "active": true,
     "deleted": false,
     "deletedAt": null,
     "createdBy": "server_autosync",
     "lastModifiedBy": "server_autosync",
     "createdAt": "2026-12-01T08:16:22.011Z",
-    "updatedAt": "2026-12-04T12:04:06.996Z",
+    "updatedAt": "2026-12-16T11:56:33.436Z",
     "employer": "",
     "residence": "",
     "pob": "Arusha",
@@ -8623,7 +8807,8 @@
     "employmentStatus": "Not Recorded",
     "historicalLocation": "",
     "biography": "",
-    "familyClan": "Maliti Family"
+    "familyClan": "Maliti Family",
+    "lifeStatus": "Living"
   },
   {
     "id": "rec-1796206201949-md282",
@@ -8663,14 +8848,14 @@
     "narrative": "",
     "photo": "",
     "storedPhoto": "",
-    "version": 2,
+    "version": 3,
     "active": true,
     "deleted": false,
     "deletedAt": null,
     "createdBy": "server_autosync",
     "lastModifiedBy": "server_autosync",
     "createdAt": "2026-12-04T06:57:43.505Z",
-    "updatedAt": "2026-12-15T11:10:19.954Z",
+    "updatedAt": "2026-12-16T11:56:33.437Z",
     "employer": "Jumla Africa",
     "residence": "Kilema Masaera",
     "pob": "Majengo Moshi",
@@ -8678,7 +8863,8 @@
     "employmentStatus": "Not Recorded",
     "historicalLocation": "",
     "biography": "",
-    "familyClan": "Maliti Family"
+    "familyClan": "Maliti Family",
+    "lifeStatus": "Deceased"
   },
   {
     "id": "ngowi2",
@@ -8718,14 +8904,14 @@
     "narrative": "Direct lineage after Mremi.",
     "photo": "",
     "storedPhoto": "",
-    "version": 2,
+    "version": 3,
     "active": true,
     "deleted": false,
     "deletedAt": null,
     "createdBy": "server_autosync",
     "lastModifiedBy": "server_autosync",
     "createdAt": "2026-12-04T07:03:04.528Z",
-    "updatedAt": "2026-12-04T12:04:06.996Z",
+    "updatedAt": "2026-12-16T11:56:33.437Z",
     "employer": "",
     "residence": "Kilimanjaro Slopes",
     "pob": "Marangu",
@@ -8733,7 +8919,8 @@
     "employmentStatus": "Not Recorded",
     "historicalLocation": "Direct lineage after Mremi.",
     "biography": "Direct lineage after Mremi.",
-    "familyClan": "Foundational Ancestry"
+    "familyClan": "Foundational Ancestry",
+    "lifeStatus": "Deceased"
   },
   {
     "id": "rec-1796380438914-qax1g",
@@ -8773,14 +8960,23 @@
     "narrative": "",
     "photo": "",
     "storedPhoto": "",
-    "version": 1,
+    "version": 2,
     "active": true,
     "deleted": false,
     "deletedAt": null,
     "createdBy": "server_autosync",
     "lastModifiedBy": "server_autosync",
     "createdAt": "2026-12-04T12:04:06.997Z",
-    "updatedAt": "2026-12-04T12:04:06.997Z"
+    "updatedAt": "2026-12-16T11:56:33.438Z",
+    "lifeStatus": "Living",
+    "employer": "",
+    "residence": "",
+    "pob": "Marangu Makomu",
+    "courseOfStudy": "",
+    "employmentStatus": "Self-employed",
+    "historicalLocation": "",
+    "biography": "",
+    "familyClan": "Maliti Family"
   },
   {
     "id": "rec-1796380501503-td4s5",
@@ -8820,14 +9016,23 @@
     "narrative": "Kilema Masaera",
     "photo": "",
     "storedPhoto": "",
-    "version": 1,
+    "version": 2,
     "active": true,
     "deleted": false,
     "deletedAt": null,
     "createdBy": "server_autosync",
     "lastModifiedBy": "server_autosync",
     "createdAt": "2026-12-04T12:04:06.997Z",
-    "updatedAt": "2026-12-04T12:04:06.997Z"
+    "updatedAt": "2026-12-16T11:56:33.438Z",
+    "lifeStatus": "Living",
+    "employer": "",
+    "residence": "Majengo Moshi",
+    "pob": "Kilema Masaera",
+    "courseOfStudy": "",
+    "employmentStatus": "Self Employed",
+    "historicalLocation": "Kilema Masaera",
+    "biography": "Kilema Masaera",
+    "familyClan": "Maliti Family"
   },
   {
     "id": "rec-1796461818487-r2206",
@@ -8867,14 +9072,14 @@
     "narrative": "",
     "photo": "",
     "storedPhoto": "",
-    "version": 2,
+    "version": 3,
     "active": true,
     "deleted": false,
     "deletedAt": null,
     "createdBy": "server_autosync",
     "lastModifiedBy": "server_autosync",
     "createdAt": "2026-12-05T17:31:22.210Z",
-    "updatedAt": "2026-12-15T11:10:19.955Z",
+    "updatedAt": "2026-12-16T11:56:33.439Z",
     "employer": "",
     "residence": "Dodoma, Tanzania",
     "pob": "Marangu",
@@ -8882,7 +9087,8 @@
     "employmentStatus": "Self-employed",
     "historicalLocation": "",
     "biography": "",
-    "familyClan": "Maliti Family"
+    "familyClan": "Maliti Family",
+    "lifeStatus": "Living"
   },
   {
     "id": "rec-1797184505437-yzt0v",
@@ -8933,13 +9139,22 @@
     "narrative": "",
     "photo": "",
     "storedPhoto": "",
-    "version": 1,
+    "version": 2,
     "active": true,
     "deleted": false,
     "deletedAt": null,
     "createdBy": "server_autosync",
     "lastModifiedBy": "server_autosync",
     "createdAt": "2026-12-15T11:10:19.852Z",
-    "updatedAt": "2026-12-15T11:10:19.852Z"
+    "updatedAt": "2026-12-16T11:56:33.370Z",
+    "lifeStatus": "Deceased",
+    "employer": "Government of Tanzania",
+    "residence": "Kilema Masaera",
+    "pob": "Kilema Masaera",
+    "courseOfStudy": "Mechanics",
+    "employmentStatus": "Retired",
+    "historicalLocation": "",
+    "biography": "",
+    "familyClan": "Maliti Family"
   }
 ]

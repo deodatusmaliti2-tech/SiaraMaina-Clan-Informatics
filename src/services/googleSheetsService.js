@@ -351,7 +351,9 @@
         if (fn.toUpperCase() === "BY" && !ln && !cNum && !em) return null;
         if (!mId && !fn && !ln && !cNum && !em && !ph) return null;
 
-        var isDec = String(raw["Life Status"] || raw.deceased || raw.status || "").toLowerCase() === "deceased" || raw.deceased === true || raw.deceased === "TRUE";
+        var rawLs = String(raw["Life Status"] || raw.lifeStatus || raw.deceased || raw.status || "").trim().toLowerCase();
+        var isDec = rawLs === "deceased" || raw.deceased === true || raw.deceased === "TRUE" || rawLs === "true";
+        var lifeStatusVal = isDec ? "Deceased" : ((rawLs === "living" || rawLs === "false" || rawLs === "alive") ? "Living" : "");
         var resolvedId = mId || (cNum ? "rec-clan-" + cNum : ("rec_" + (fn || "member") + "_" + (ln || "single") + "_" + (index || Date.now())).toLowerCase().replace(/[^a-z0-9_]/g, "_"));
 
         return {
@@ -361,13 +363,14 @@
           firstName: fn,
           middleName: String(raw["Middle Name"] || raw.middleName || raw["Other Names"] || "").trim(),
           lastName: ln,
-          sex: String(raw["Sex"] || raw.sex || raw["Gender"] || "Not Recorded").trim(),
-          branchType: String(raw["Family Clan"] || raw.branchType || raw["Branch"] || raw["Clan Branch"] || "heritage").trim().toLowerCase(),
+          sex: String(raw["Sex"] || raw.sex || raw["Gender"] || "").trim(),
+          branchType: String(raw["Family Clan"] || raw.branchType || raw["Branch"] || raw["Clan Branch"] || "").trim().toLowerCase(),
           honorific: String(raw["Title / Honorific"] || raw.honorific || raw["Title"] || "").trim(),
           dob: String(raw["Date of Birth"] || raw.dob || raw["Birth Date"] || "").trim(),
           birthPeriod: String(raw["Historical Age"] || raw.birthPeriod || "").trim(),
           placeOfBirth: String(raw["Place of Birth"] || raw.placeOfBirth || "").trim(),
           deceased: isDec,
+          lifeStatus: lifeStatusVal,
           dod: String(raw["Date of Death"] || raw.dod || "").trim(),
           deathAge: String(raw["Age at Death"] || raw.deathAge || "").trim(),
           fatherId: (function(v) { var m = String(v || "").match(/\[([^\]]+)\]/); return m ? m[1].trim() : String(v || "").trim(); })(raw["Father Profile"] || raw.fatherId || raw.father),
@@ -385,7 +388,7 @@
           whatsapp: String(raw["WhatsApp"] || raw.whatsapp || "").trim(),
           email: em,
           location: String(raw["Current Location"] || raw.location || raw["Address"] || "").trim(),
-          narrative: String(raw["Historical Location"] || raw.narrative || raw["Notes"] || "").trim()
+          narrative: String(raw["Historical Narrative"] || raw["Historical Narrative & Biography"] || raw["Historical Location"] || raw.narrative || raw.biography || raw["Notes"] || "").trim()
         };
       }
 
@@ -543,9 +546,14 @@
           } else if (Array.isArray(val) || typeof val === 'object') {
             val = JSON.stringify(val);
           } else if (typeof val === 'boolean') {
-            val = val ? 'true' : 'false';
+            if (key === 'deceased' && Object.prototype.hasOwnProperty.call(rec, 'lifeStatus') && String(rec.lifeStatus || '').trim() === '') {
+              val = '';
+            } else {
+              val = val ? 'true' : 'false';
+            }
           } else {
             val = String(val);
+            if (val.trim().toLowerCase() === 'not recorded') val = '';
           }
           row.push(val);
         }

@@ -3,9 +3,9 @@
   "version": "1.0.0",
   "type": "module",
   "scripts": {
-    "build": "vite build",
+    "build": "node scripts/build-assets.mjs \u0026\u0026 vite build",
     "dev": "tsx server.ts",
-    "lint": "vite build",
+    "lint": "node scripts/build-assets.mjs \u0026\u0026 vite build",
     "merge:features": "node scripts/merge-features.mjs",
     "migrate:members": "node scripts/migrate-ledger-to-members.mjs",
     "start": "tsx server.ts",
