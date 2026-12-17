@@ -6050,7 +6050,7 @@ SiaraMaina Clan Council & Administration`;
     }
 
     function branchLabel(record) {
-      if (!record) return "Foundational Ancestry";
+      if (!record) return "Not Recorded";
       if (typeof window.getBranchDisplayName === "function") {
         return window.getBranchDisplayName(record);
       }
@@ -6059,6 +6059,8 @@ SiaraMaina Clan Council & Administration`;
       if (b === "siara") return "Siara Branch";
       if (b === "maina") return "Maina Branch";
       if (b === "masaki") return "Masaki Branch";
+      var rawBranch = String(record.branchType || record.familyClan || record["Family Clan"] || "").trim();
+      if (!rawBranch || rawBranch.toLowerCase() === "not recorded") return "Not Recorded";
       return "Foundational Ancestry";
     }
 
@@ -6467,11 +6469,17 @@ SiaraMaina Clan Council & Administration`;
     }
 
     function toggleMenu(id) {
-      var menu = document.getElementById(id); var shouldOpen = !menu.classList.contains("open");
-      ["catalogueMenu","treeMenu","viewMenu","utilitiesMenu"].forEach(function(menuId){var item=document.getElementById(menuId);if(item)item.classList.remove("open");});
+      var menu = document.getElementById(id);
+      if (!menu) return;
+      var shouldOpen = !menu.classList.contains("open");
+      document.querySelectorAll(".dropdown-menu.open").forEach(function(item){ item.classList.remove("open"); });
+      ["catalogueMenu","treeMenu","viewMenu","utilitiesMenu","adminToolsMenu"].forEach(function(menuId){var item=document.getElementById(menuId);if(item)item.classList.remove("open");});
       if(shouldOpen)menu.classList.add("open");
-      if(id==="catalogueMenu")document.getElementById("treeCustomRootRow").classList.remove("visible");
-      if(id==="treeMenu")document.getElementById("catalogueCustomSearchRow").classList.remove("visible");
+      var adminBtn = document.getElementById("adminToolsMenuBtn");
+      var adminMenu = document.getElementById("adminToolsMenu");
+      if (adminBtn) adminBtn.setAttribute("aria-expanded", adminMenu && adminMenu.classList.contains("open") ? "true" : "false");
+      if(id==="catalogueMenu"){var r1=document.getElementById("treeCustomRootRow");if(r1)r1.classList.remove("visible");}
+      if(id==="treeMenu"){var r2=document.getElementById("catalogueCustomSearchRow");if(r2)r2.classList.remove("visible");}
     }
 
     function toggleMobileMenu(ev) {
@@ -19775,8 +19783,15 @@ setVal("deathAge", ageAtDeath(draft));
         Array.from(select.querySelectorAll('option[data-dynamic-profile-opt="true"]')).forEach(function(opt) {
           opt.remove();
         });
+        // Guarantee an empty "Not Recorded" option always sits at index 0 so no field ever silently defaults to Foundational Ancestry/Living/etc.
+        if (select.options.length === 0 || select.options[0].value !== "") {
+          var blankOpt = document.createElement("option");
+          blankOpt.value = "";
+          blankOpt.textContent = "Not Recorded";
+          select.insertBefore(blankOpt, select.firstChild);
+        }
         if (!editing) {
-          select.value = select.options[0].value;
+          select.value = "";
           return;
         }
         var rawSelectVal = record[id];
@@ -25796,9 +25811,9 @@ setVal("deathAge", ageAtDeath(draft));
 
       if (member.branchType) {
         var cleanBranchKey = csvText(member.branchType).toLowerCase().trim();
-        member.branchType = CSV_BRANCH_VALUES[cleanBranchKey] || member.branchType;
+        member.branchType = cleanBranchKey === "not recorded" ? "" : (CSV_BRANCH_VALUES[cleanBranchKey] || member.branchType);
       } else {
-        member.branchType = "heritage";
+        member.branchType = "";
       }
 
       if (row.deathAge !== undefined && csvText(row.deathAge).trim() !== "") member.deathAge = csvText(row.deathAge).trim();
@@ -28276,6 +28291,8 @@ document.getElementById("printModal").classList.add("open");
       document.querySelectorAll(".dropdown-menu.open").forEach(function(menu) {
         menu.classList.remove("open");
       });
+      var adminBtn = document.getElementById("adminToolsMenuBtn");
+      if (adminBtn) adminBtn.setAttribute("aria-expanded", "false");
     }
 
     function openBulkOutreachModal() {

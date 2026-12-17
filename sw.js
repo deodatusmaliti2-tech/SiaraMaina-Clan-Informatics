@@ -1,4 +1,4 @@
-const CACHE_VERSION = "siaramaina-pwa-v30";
+const CACHE_VERSION = "siaramaina-pwa-v36";
 const STATIC_CACHE = `${CACHE_VERSION}-static`;
 const DATA_CACHE = `${CACHE_VERSION}-data`;
 
@@ -151,13 +151,13 @@ self.addEventListener("fetch", (event) => {
         return networkRes;
       });
 
-      const cached = (await cache.match("./")) || (await caches.match("./")) || (await caches.match("/"));
+      const cached = await cache.match("./");
       if (cached) {
-        // Race network against a 2.6s timeout so slow mobile connections render instantly from cache while updating in background
+        // Prefer fresh network HTML so users always land directly on the latest version; only fall back to current-version cache if offline/stalled
         try {
           return await Promise.race([
             networkPromise,
-            new Promise((resolve) => setTimeout(() => resolve(cached), 2600))
+            new Promise((resolve) => setTimeout(() => resolve(cached), 6000))
           ]);
         } catch (_err) {
           return cached;
@@ -176,21 +176,18 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Scripts & manifest: stale-while-revalidate for instant mobile startup + background freshness
-  if (url.pathname.endsWith(".js") || url.pathname.endsWith("/manifest.json")) {
+  // Scripts, stylesheets & manifest: network-first with fast offline cache fallback so updated fixes take effect immediately
+  if (url.pathname.endsWith(".js") || url.pathname.endsWith(".css") || url.pathname.endsWith("/manifest.json")) {
     event.respondWith(
       caches.open(STATIC_CACHE).then((cache) =>
-        cache.match(req).then((cached) => {
-          const networkFetch = fetchWithTimeout(req, { cache: "no-cache" }, 6000)
-            .then((networkRes) => {
-              if (networkRes && networkRes.ok && networkRes.status === 200 && !networkRes.redirected && networkRes.type === "basic") {
-                cache.put(req, networkRes.clone()).catch(() => {});
-              }
-              return networkRes;
-            })
-            .catch(() => cached);
-          return cached || networkFetch;
-        })
+        fetchWithTimeout(req, { cache: "no-cache" }, 5000)
+          .then((networkRes) => {
+            if (networkRes && networkRes.ok && networkRes.status === 200 && !networkRes.redirected && networkRes.type === "basic") {
+              cache.put(req, networkRes.clone()).catch(() => {});
+            }
+            return networkRes;
+          })
+          .catch(() => cache.match(req))
       )
     );
     return;

@@ -756,8 +756,12 @@
     return "heritage";
   }
   function getBranchDisplayName(branchKeyOrRecord) {
-    if (!branchKeyOrRecord) return "Foundational Ancestry";
+    if (!branchKeyOrRecord) return "Not Recorded";
     const key = typeof branchKeyOrRecord === "string" ? slugifyBranchId(branchKeyOrRecord) : resolveBranchKeyForRecord(branchKeyOrRecord);
+    if (typeof branchKeyOrRecord !== "string" && key === "heritage") {
+      const explicitRaw = String(branchKeyOrRecord.branchType || branchKeyOrRecord.familyClan || branchKeyOrRecord["Family Clan"] || "").trim();
+      if (!explicitRaw || explicitRaw.toLowerCase() === "not recorded") return "Not Recorded";
+    }
     const found = getBranchById(key);
     if (found) return found.name;
     if (key === "maliti") return "Maliti Family";
@@ -765,7 +769,7 @@
     if (key === "maina") return "Maina Branch";
     if (key === "masaki") return "Masaki Branch";
     if (key === "heritage") return "Foundational Ancestry";
-    return typeof branchKeyOrRecord === "string" ? branchKeyOrRecord : "Foundational Ancestry";
+    return typeof branchKeyOrRecord === "string" ? branchKeyOrRecord : "Not Recorded";
   }
   function recordBelongsToBranch(record, branchId, includeSubBranches = true) {
     if (!record || !branchId) return false;
@@ -914,7 +918,9 @@
     }
   }
   function syncBranchMenusAndSelects() {
-    populateSelectWithBranches(document.getElementById("branchType"));
+    populateSelectWithBranches(document.getElementById("branchType"), {
+      leadingOptions: [{ value: "", label: "Not Recorded" }]
+    });
     populateSelectWithBranches(document.getElementById("mapBranchFilter"), {
       leadingOptions: [{ value: "all", label: "All Branches" }]
     });
@@ -1043,7 +1049,9 @@
       setTimeout(() => {
         const sel = document.getElementById("branchType");
         if (sel) {
-          populateSelectWithBranches(sel);
+          populateSelectWithBranches(sel, {
+            leadingOptions: [{ value: "", label: "Not Recorded" }]
+          });
           if (Array.from(sel.options).some((o) => o.value === branchId)) {
             sel.value = branchId;
           }

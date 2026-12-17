@@ -780,14 +780,19 @@
     var listEl = document.getElementById("autoBackupSnapshotsList");
 
     if (schedule) {
+      var keepDays = Number(schedule.retentionDays || schedule.retentionCount || 5);
       if (enabledEl) enabledEl.checked = Boolean(schedule.enabled);
       if (freqEl) freqEl.value = schedule.frequency === "weekly" ? "weekly" : "daily";
-      if (keepEl) keepEl.value = String(schedule.retentionCount || 10);
+      if (keepEl) keepEl.value = String(keepDays);
       if (statusEl) {
-        var lastTxt = schedule.lastRunAt
-          ? "Last auto-snapshot: " + new Date(schedule.lastRunAt).toLocaleString() + " (" + (schedule.lastMemberCount || 0) + " members)"
-          : "No automated snapshot taken yet — click 'Run Snapshot Now' or wait for the next scheduled window (02:30 UTC).";
-        statusEl.textContent = (schedule.enabled ? "🟢 Active (" + schedule.frequency + ") • " : "⏸️ Disabled • ") + lastTxt;
+        var driveTxt = schedule.lastDriveBackupAt
+          ? "Last Google Drive Sheet copy: " +
+            new Date(schedule.lastDriveBackupAt).toLocaleString() +
+            (schedule.lastDriveDeletedCount > 0 ? " (auto-deleted " + schedule.lastDriveDeletedCount + " >" + keepDays + "d old)" : "")
+          : (schedule.lastDriveError
+            ? "Last Drive check notice: " + schedule.lastDriveError
+            : "Scheduled daily full Google Sheet backup to Google Drive (keeps last " + keepDays + " days, auto-deletes >" + keepDays + " days).");
+        statusEl.textContent = (schedule.enabled ? "🟢 Active (" + schedule.frequency + ", keep " + keepDays + " days) • " : "⏸️ Disabled • ") + driveTxt;
       }
     }
 
@@ -840,10 +845,13 @@
     var enabledEl = document.getElementById("autoBackupEnabledToggle");
     var freqEl = document.getElementById("autoBackupFrequencySelect");
     var keepEl = document.getElementById("autoBackupRetentionSelect");
+    var keepDays = keepEl ? Number(keepEl.value) || 5 : 5;
     var body = {
       enabled: enabledEl ? Boolean(enabledEl.checked) : true,
+      driveBackupEnabled: true,
       frequency: freqEl ? freqEl.value : "daily",
-      retentionCount: keepEl ? Number(keepEl.value) || 10 : 10,
+      retentionCount: keepDays,
+      retentionDays: keepDays,
       runNow: Boolean(runNow),
     };
     try {
@@ -858,13 +866,26 @@
         throw new Error((data && data.error) || "Failed to save backup schedule.");
       }
       renderAutoBackupPanel(data.schedule, data.snapshots);
+      if (runNow && typeof window.loadBackupModalSnapshots === "function") {
+        window.loadBackupModalSnapshots();
+      }
       if (runNow && data.snapshotResult) {
-        toast(
-          "✅ Snapshot saved: " + data.snapshotResult.filename + " (" + data.snapshotResult.memberCount + " members)",
-          "success"
-        );
+        var drv = data.snapshotResult.driveBackup;
+        if (drv && drv.saved) {
+          toast(
+            "✅ Saved Google Drive backup (" + drv.title + ")" +
+              (drv.deletedOldBackupsCount > 0 ? " & removed " + drv.deletedOldBackupsCount + " copy older than " + keepDays + " days." : "."),
+            "success"
+          );
+        } else {
+          toast(
+            "✅ Local snapshot saved (" + data.snapshotResult.memberCount + " members)" +
+              (drv && drv.error ? " — Drive notice: " + drv.error : "."),
+            "info"
+          );
+        }
       } else {
-        toast("✅ Automated backup schedule updated.", "success");
+        toast("✅ Daily Google Drive backup schedule updated (keep last " + keepDays + " days).", "success");
       }
     } catch (err) {
       toast("⚠️ " + err.message, "error");

@@ -973,11 +973,22 @@ export function resolveBranchKeyForRecord(record: any): string {
 }
 
 export function getBranchDisplayName(branchKeyOrRecord: any): string {
-  if (!branchKeyOrRecord) return "Foundational Ancestry";
+  if (!branchKeyOrRecord) return "Not Recorded";
   const key =
     typeof branchKeyOrRecord === "string"
       ? slugifyBranchId(branchKeyOrRecord)
       : resolveBranchKeyForRecord(branchKeyOrRecord);
+  if (typeof branchKeyOrRecord !== "string" && key === "heritage") {
+    const explicitRaw = String(
+      branchKeyOrRecord.branchType ||
+      branchKeyOrRecord.familyClan ||
+      branchKeyOrRecord["Family Clan"] ||
+      ""
+    ).trim();
+    if (!explicitRaw || explicitRaw.toLowerCase() === "not recorded") {
+      return "Not Recorded";
+    }
+  }
   const found = getBranchById(key);
   if (found) return found.name;
   if (key === "maliti") return "Maliti Family";
@@ -985,7 +996,7 @@ export function getBranchDisplayName(branchKeyOrRecord: any): string {
   if (key === "maina") return "Maina Branch";
   if (key === "masaki") return "Masaki Branch";
   if (key === "heritage") return "Foundational Ancestry";
-  return typeof branchKeyOrRecord === "string" ? branchKeyOrRecord : "Foundational Ancestry";
+  return typeof branchKeyOrRecord === "string" ? branchKeyOrRecord : "Not Recorded";
 }
 
 export function recordBelongsToBranch(record: any, branchId: string, includeSubBranches = true): boolean {
@@ -1165,7 +1176,9 @@ function populateSelectWithBranches(
 
 function syncBranchMenusAndSelects() {
   // 1. Profile modal branchType select
-  populateSelectWithBranches(document.getElementById("branchType") as HTMLSelectElement | null);
+  populateSelectWithBranches(document.getElementById("branchType") as HTMLSelectElement | null, {
+    leadingOptions: [{ value: "", label: "Not Recorded" }],
+  });
 
   // 2. Map branch filter
   populateSelectWithBranches(document.getElementById("mapBranchFilter") as HTMLSelectElement | null, {
@@ -1341,7 +1354,9 @@ function addMemberToBranch(branchId: string) {
     setTimeout(() => {
       const sel = document.getElementById("branchType") as HTMLSelectElement | null;
       if (sel) {
-        populateSelectWithBranches(sel);
+        populateSelectWithBranches(sel, {
+          leadingOptions: [{ value: "", label: "Not Recorded" }],
+        });
         if (Array.from(sel.options).some((o) => o.value === branchId)) {
           sel.value = branchId;
         }

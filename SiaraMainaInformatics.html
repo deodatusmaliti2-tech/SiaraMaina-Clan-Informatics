@@ -24,6 +24,8 @@
   <link rel="preconnect" href="https://unpkg.com" crossorigin>
   <link rel="dns-prefetch" href="https://script.google.com">
   <link rel="preload" as="image" href="./siaramaina-logo.png" fetchpriority="high">
+  <link rel="stylesheet" href="./assets/siara-core.min.css?v=96d610a54d">
+  <link rel="stylesheet" href="./assets/ui-modern-shell.min.css?v=9c8f73f1ae">
   <!-- Global Error Handler & Cross-Origin Shield -->
   <script>
     // Safe Storage Fallback for strict third-party iframes & privacy-restricted mobile browsers
@@ -413,11 +415,17 @@
       var menu = document.getElementById(id);
       if (!menu) return;
       var shouldOpen = !menu.classList.contains("open");
-      ["catalogueMenu","treeMenu","viewMenu","utilitiesMenu"].forEach(function(menuId){
+      document.querySelectorAll(".dropdown-menu.open").forEach(function(item){
+        item.classList.remove("open");
+      });
+      ["catalogueMenu","treeMenu","viewMenu","utilitiesMenu","adminToolsMenu"].forEach(function(menuId){
         var item = document.getElementById(menuId);
         if (item) item.classList.remove("open");
       });
       if (shouldOpen) menu.classList.add("open");
+      var adminBtn = document.getElementById("adminToolsMenuBtn");
+      var adminMenu = document.getElementById("adminToolsMenu");
+      if (adminBtn) adminBtn.setAttribute("aria-expanded", adminMenu && adminMenu.classList.contains("open") ? "true" : "false");
       var r1 = document.getElementById("treeCustomRootRow");
       if (r1) r1.classList.remove("visible");
       var r2 = document.getElementById("catalogueCustomSearchRow");
@@ -4566,11 +4574,9 @@
       console.warn("Modular Firebase bridge initialization notice:", e);
     }
   </script>
-  <link rel="stylesheet" href="./assets/siara-core.min.css?v=96d610a54d">
-  <link rel="stylesheet" href="./assets/ui-modern-shell.min.css?v=2c85109311">
 </head>
 
-<body>
+<body class="modern-heritage-ui">
   <section id="loginScreen" class="login-screen" aria-label="Sign in" onclick="if(event.target === this) closeLoginModal()" style="display:none; z-index:1000000; background:rgba(4,31,20,0.92);">
     <div class="campusflow-auth-container" style="max-width:440px;">
       <!-- Top Decorative Accent Bar -->
@@ -6630,34 +6636,34 @@
         </div>
       </div>
 
-      <!-- Scheduled Automated Local Snapshots Card -->
+      <!-- Scheduled Daily Google Drive & Local Backups Card -->
       <div style="margin-top:18px; background:#f8fafc; border:1.5px solid #cbd5e1; border-radius:12px; padding:14px 16px;">
         <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px; margin-bottom:8px;">
           <div>
-            <h4 style="margin:0; font-size:0.86rem; color:#0f172a; font-weight:800;">⏱️ Scheduled Automated Local Snapshots</h4>
+            <h4 style="margin:0; font-size:0.86rem; color:#0f172a; font-weight:800;">⏱️ Daily Auto-Backup to Google Drive (5-Day Retention)</h4>
             <div id="autoBackupStatusSummary" style="font-size:0.73rem; color:#475569; margin-top:2px;">Loading backup schedule...</div>
           </div>
           <label style="display:inline-flex; align-items:center; gap:6px; font-size:0.78rem; font-weight:800; color:#065f46; cursor:pointer;">
             <input id="autoBackupEnabledToggle" type="checkbox" checked onchange="saveAutoBackupSchedule(false)">
-            <span>Auto-Backup Enabled</span>
+            <span>Daily Auto-Backup Enabled</span>
           </label>
         </div>
         <div style="display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-bottom:10px;">
           <select id="autoBackupFrequencySelect" onchange="saveAutoBackupSchedule(false)" style="padding:6px 10px; border-radius:7px; border:1px solid #cbd5e1; font-size:0.76rem; font-weight:700; background:#fff;">
-            <option value="daily">Daily (02:30 UTC)</option>
+            <option value="daily" selected>Daily (02:30 UTC + Catch-Up)</option>
             <option value="weekly">Weekly (Sun 02:30 UTC)</option>
           </select>
           <select id="autoBackupRetentionSelect" onchange="saveAutoBackupSchedule(false)" style="padding:6px 10px; border-radius:7px; border:1px solid #cbd5e1; font-size:0.76rem; font-weight:700; background:#fff;">
-            <option value="5">Keep last 5 snapshots</option>
-            <option value="10" selected>Keep last 10 snapshots</option>
-            <option value="20">Keep last 20 snapshots</option>
+            <option value="5" selected>Keep last 5 days (Auto-delete &gt;5 days)</option>
+            <option value="10">Keep last 10 days</option>
+            <option value="20">Keep last 20 days</option>
           </select>
           <button type="button" onclick="saveAutoBackupSchedule(true)" style="background:#065f46; color:#fff; border:none; padding:7px 14px; border-radius:7px; font-size:0.76rem; font-weight:800; cursor:pointer;">
-            💾 Run Snapshot Now
+            💾 Run Drive + Local Backup Now
           </button>
         </div>
         <div id="autoBackupSnapshotsList" style="max-height:150px; overflow-y:auto; border:1px solid #e2e8f0; border-radius:8px; background:#fff;">
-          <div style="padding:12px; text-align:center; color:#94a3b8; font-size:0.75rem;">Loading local snapshots...</div>
+          <div style="padding:12px; text-align:center; color:#94a3b8; font-size:0.75rem;">Loading backup snapshots...</div>
         </div>
       </div>
 
@@ -7361,16 +7367,17 @@
         <p style="margin:0 0 6px;"><strong>Step 2:</strong> Replace everything in <code>Code.gs</code> with this code:</p>
         <div style="position:relative;">
           <textarea id="appsScriptCodeSnippet" readonly style="width:100%; height:260px; font-family:monospace; font-size:0.75rem; background:#f8fafc; border:1.5px solid #cbd5e1; border-radius:6px; padding:10px; line-height:1.4;">/**
- * SIARA-MAINA CLAN INFORMATICS - MASTER GOOGLE APPS SCRIPT (v4.2)
+ * SIARA-MAINA CLAN INFORMATICS - MASTER GOOGLE APPS SCRIPT (v4.3)
  * 1. Auto-generates unique Member IDs AUTOMATICALLY the instant you type a member name
  *    in Google Sheets (via onEdit trigger) AND during every sync (via doGet / backfillMissingMemberIds).
- * 2. Full Two-Way Saving & Deleting (App <-> Google Sheet) with zero duplicates.
- * 3. Deposits Member Photos & Single Google Sheet Backups directly into Google Drive Folder: 1FmpGhvi2xjl8MVILRIHiGC2x6wpXg2a3
+ * 2. Full Two-Way Saving & Deleting (App <-> Google Sheet) with zero duplicates and blank unfilled cells.
+ * 3. Deposits Member Photos & Daily Full Google Sheet Backups directly into Google Drive Folder: 1FmpGhvi2xjl8MVILRIHiGC2x6wpXg2a3
+ * 4. Automatically keeps the last 5 days of Google Sheet backups in Google Drive and deletes copies older than 5 days.
  *
  * SETUP STEPS:
  * 1. Paste this full script into Extensions > Apps Script and click Save (Ctrl+S).
  * 2. Select 'authorizeDrivePermissions' from the top dropdown -> Click '▶ Run' -> Allow permissions.
- * 3. Optional: Run 'backfillMissingMemberIds' once to fill any existing blank Member IDs immediately.
+ * 3. Optional (recommended): Select 'setupDailyBackupTrigger' -> Click '▶ Run' once so Google also runs the daily 5-day backup automatically even when the web app is closed.
  * 4. Click 'Deploy' > 'Manage deployments' > Click the ✏️ Edit icon > Version: 'New version' > 'Deploy'.
  */
 
@@ -7543,6 +7550,241 @@ function authorizeDrivePermissions() {
   }
 }
 
+function parseBackupDateFromName_(fileName) {
+  var m = String(fileName || "").match(/(\d{4})-(\d{2})-(\d{2})/);
+  if (!m) return null;
+  var parsed = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 12, 0, 0);
+  return isNaN(parsed.getTime()) ? null : parsed.getTime();
+}
+
+function isSiaraBackupSheetFile_(file) {
+  if (!file) return false;
+  var name = String(file.getName() || "").trim();
+  return /^ZZ\s*-\s*SiaraMaina Clan Backup/i.test(name) || /^SiaraMaina Clan Backup/i.test(name);
+}
+
+/**
+ * Keeps the last `retentionDays` (default 5 days) of SiaraMaina Google Sheet backups in Google Drive
+ * and automatically moves copies older than 5 days to Trash. Never touches photos or non-backup files.
+ */
+function pruneOldDriveBackups_(backupFolder, retentionDays, extraFileIds) {
+  var keepDays = Math.max(1, Math.min(365, Math.round(Number(retentionDays) || 5)));
+  var cutoffMs = new Date().getTime() - (keepDays * 24 * 60 * 60 * 1000);
+  var deletedNames = [];
+  var deletedIds = {};
+  var backups = [];
+
+  try {
+    var files = backupFolder.getFilesByType(MimeType.GOOGLE_SHEETS);
+    while (files.hasNext()) {
+      var f = files.next();
+      if (!isSiaraBackupSheetFile_(f)) continue;
+      var createdMs = f.getDateCreated ? f.getDateCreated().getTime() : 0;
+      var nameMs = parseBackupDateFromName_(f.getName());
+      var effectiveMs = createdMs || nameMs || new Date().getTime();
+      backups.push({ file: f, id: f.getId(), name: f.getName(), ts: effectiveMs });
+    }
+  } catch (scanErr) {}
+
+  backups.sort(function(a, b) { return b.ts - a.ts; });
+
+  // Always preserve at least the single newest backup as a safety guard; trash all copies strictly older than keepDays
+  for (var i = 1; i < backups.length; i++) {
+    var entry = backups[i];
+    if (entry.ts < cutoffMs) {
+      try {
+        entry.file.setTrashed(true);
+        deletedIds[entry.id] = true;
+        deletedNames.push(entry.name);
+      } catch (trashErr) {}
+    }
+  }
+
+  // Also check any server-reported expired backup IDs
+  if (Array.isArray(extraFileIds)) {
+    for (var j = 0; j < extraFileIds.length; j++) {
+      var extId = String(extraFileIds[j] || "").trim();
+      if (!extId || deletedIds[extId]) continue;
+      if (backups.length > 0 && backups[0].id === extId) continue;
+      try {
+        var extFile = DriveApp.getFileById(extId);
+        if (extFile && !extFile.isTrashed() && isSiaraBackupSheetFile_(extFile)) {
+          var extCreated = extFile.getDateCreated ? extFile.getDateCreated().getTime() : 0;
+          if (!extCreated || extCreated < cutoffMs) {
+            extFile.setTrashed(true);
+            deletedIds[extId] = true;
+            deletedNames.push(extFile.getName());
+          }
+        }
+      } catch (extErr) {}
+    }
+  }
+
+  return {
+    retentionDays: keepDays,
+    deletedCount: deletedNames.length,
+    deletedNames: deletedNames
+  };
+}
+
+/**
+ * Creates a full copy of the entire live Google Sheets workbook in Google Drive
+ * and automatically deletes backup copies older than `retentionDays` (default 5 days).
+ * Can be called manually, by the web app's daily scheduler, OR by a native Google Apps Script daily trigger.
+ */
+function runDailySheetBackupToDrive(options) {
+  var opts = options || {};
+  var backupFolderId = String(opts.folderId || "1FmpGhvi2xjl8MVILRIHiGC2x6wpXg2a3").trim();
+  var retentionDays = Math.max(1, Math.min(365, Math.round(Number(opts.retentionDays) || 5)));
+  var backupFolder;
+  try {
+    backupFolder = DriveApp.getFolderById(backupFolderId);
+  } catch (bfErr) {
+    backupFolder = getOrCreateFallbackArchiveFolder_();
+  }
+
+  var tz = Session.getScriptTimeZone() || "UTC";
+  var todayLabel = Utilities.formatDate(new Date(), tz, "yyyy-MM-dd");
+  var sheetTitle = String(opts.title || ("ZZ - SiaraMaina Clan Backup - " + todayLabel)).trim();
+
+  // Deduplicate if today's exact backup title already exists in the Drive folder
+  try {
+    var existingByName = backupFolder.getFilesByName(sheetTitle);
+    if (existingByName.hasNext()) {
+      var existingFile = existingByName.next();
+      var existingId = existingFile.getId();
+      var existingUrl = "https://docs.google.com/spreadsheets/d/" + existingId + "/edit";
+      var pruneDup = pruneOldDriveBackups_(backupFolder, retentionDays, opts.pruneFileIds);
+      return {
+        result: "success",
+        success: true,
+        scriptVersion: "4.3",
+        backupType: "google_sheet",
+        fullWorkbookCopied: true,
+        deduplicated: true,
+        retentionApplied: true,
+        retentionDays: pruneDup.retentionDays,
+        deletedOldBackupsCount: pruneDup.deletedCount,
+        deletedOldBackups: pruneDup.deletedNames,
+        fileId: existingId,
+        spreadsheetId: existingId,
+        title: sheetTitle,
+        url: existingUrl,
+        viewUrl: existingUrl,
+        spreadsheetUrl: existingUrl
+      };
+    }
+  } catch (dedupErr) {}
+
+  var ssId = "";
+  var ssUrl = "";
+  var movedToTargetFolder = false;
+  var fullWorkbookCopied = false;
+
+  // Prefer copying the ENTIRE active Google Sheets workbook (preserves all tabs, formatting & formulas)
+  if (opts.copyEntireSpreadsheet !== false) {
+    try {
+      var activeSs = SpreadsheetApp.getActiveSpreadsheet();
+      if (activeSs) {
+        SpreadsheetApp.flush();
+        var copiedFile = DriveApp.getFileById(activeSs.getId()).makeCopy(sheetTitle, backupFolder);
+        try {
+          copiedFile.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+        } catch (cShareErr) {}
+        ssId = copiedFile.getId();
+        ssUrl = "https://docs.google.com/spreadsheets/d/" + ssId + "/edit";
+        movedToTargetFolder = true;
+        fullWorkbookCopied = true;
+      }
+    } catch (copyErr) {
+      Logger.log("Full workbook makeCopy fallback notice: " + copyErr);
+    }
+  }
+
+  // Fallback: build a clean native Google Sheet from passed headers/rows if makeCopy was unavailable
+  if (!ssId) {
+    var ss = SpreadsheetApp.create(sheetTitle);
+    var sh = ss.getSheets()[0];
+    sh.setName("Members");
+
+    var grid = [];
+    if (Array.isArray(opts.headers) && opts.headers.length > 0) {
+      grid.push(opts.headers.map(function(h) { return String(h || ""); }));
+    }
+    if (Array.isArray(opts.rows)) {
+      for (var rIdx = 0; rIdx < opts.rows.length; rIdx++) {
+        if (Array.isArray(opts.rows[rIdx])) {
+          grid.push(opts.rows[rIdx].map(function(c) { return c === undefined || c === null ? "" : String(c); }));
+        }
+      }
+    }
+    if (grid.length > 0 && grid[0].length > 0) {
+      sh.getRange(1, 1, grid.length, grid[0].length).setValues(grid);
+      sh.setFrozenRows(1);
+      sh.getRange(1, 1, 1, grid[0].length).setFontWeight("bold").setBackground("#103d2b").setFontColor("#ffffff");
+    }
+    SpreadsheetApp.flush();
+
+    var sheetFile = DriveApp.getFileById(ss.getId());
+    try {
+      sheetFile.moveTo(backupFolder);
+      movedToTargetFolder = true;
+    } catch (mvErr) {
+      try {
+        sheetFile.moveTo(getOrCreateFallbackArchiveFolder_());
+      } catch (fbMvErr) {}
+    }
+    try {
+      sheetFile.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+    } catch (bShareErr) {}
+    ssId = ss.getId();
+    ssUrl = ss.getUrl();
+  }
+
+  var pruneRes = pruneOldDriveBackups_(backupFolder, retentionDays, opts.pruneFileIds);
+
+  return {
+    result: "success",
+    success: true,
+    scriptVersion: "4.3",
+    backupType: "google_sheet",
+    fullWorkbookCopied: fullWorkbookCopied,
+    movedToTargetFolder: movedToTargetFolder,
+    retentionApplied: true,
+    retentionDays: pruneRes.retentionDays,
+    deletedOldBackupsCount: pruneRes.deletedCount,
+    deletedOldBackups: pruneRes.deletedNames,
+    fileId: ssId,
+    spreadsheetId: ssId,
+    title: sheetTitle,
+    url: ssUrl,
+    viewUrl: ssUrl,
+    spreadsheetUrl: ssUrl
+  };
+}
+
+/**
+ * ONE-CLICK SETUP: Installs a native daily Google Apps Script trigger (runs every day between 2-3 AM)
+ * so Google Drive always receives a daily full copy of this Google Sheet and deletes copies older than 5 days,
+ * even when the web app is closed.
+ */
+function setupDailyBackupTrigger() {
+  var existing = ScriptApp.getProjectTriggers();
+  for (var i = 0; i < existing.length; i++) {
+    if (existing[i].getHandlerFunction() === "runDailySheetBackupToDrive") {
+      ScriptApp.deleteTrigger(existing[i]);
+    }
+  }
+  ScriptApp.newTrigger("runDailySheetBackupToDrive")
+    .timeBased()
+    .everyDays(1)
+    .atHour(2)
+    .create();
+  var immediateTest = runDailySheetBackupToDrive({ retentionDays: 5 });
+  Logger.log("✅ Daily Google Drive backup trigger installed (every day ~2:00 AM, keep last 5 days). Latest copy: " + immediateTest.title);
+  return immediateTest;
+}
+
 function doPost(e) {
   var lock = LockService.getScriptLock();
   try {
@@ -7563,17 +7805,9 @@ function doPost(e) {
     }
 
     // -------------------------------------------------------------
-    // 1. DIRECT GOOGLE DRIVE SINGLE GOOGLE SHEET BACKUP HANDLER
+    // 1. DIRECT GOOGLE DRIVE FULL GOOGLE SHEET BACKUP + 5-DAY RETENTION HANDLER
     // -------------------------------------------------------------
-    if (data && data.action === "createBackupSheet") {
-      var backupFolderId = String(data.folderId || "1FmpGhvi2xjl8MVILRIHiGC2x6wpXg2a3").trim();
-      var backupFolder;
-      try {
-        backupFolder = DriveApp.getFolderById(backupFolderId);
-      } catch (bfErr) {
-        backupFolder = DriveApp.getRootFolder();
-      }
-      var sheetTitle = String(data.title || ("ZZ - SiaraMaina Clan Backup - " + Utilities.formatDate(new Date(), Session.getScriptTimeZone() || "UTC", "yyyy-MM-dd HH-mm-ss"))).trim();
+    if (data && (data.action === "createBackupSheet" || data.action === "runDailyBackup")) {
       var reqKey = data.requestId ? ("bkp_req_" + String(data.requestId).trim()) : "";
       try {
         if (reqKey) {
@@ -7582,79 +7816,18 @@ function doPost(e) {
             return ContentService.createTextOutput(cachedResp).setMimeType(ContentService.MimeType.JSON);
           }
         }
-        var existingByName = backupFolder.getFilesByName(sheetTitle);
-        if (existingByName.hasNext()) {
-          var existingFile = existingByName.next();
-          var existingId = existingFile.getId();
-          var existingUrl = "https://docs.google.com/spreadsheets/d/" + existingId + "/edit";
-          var dupOut = JSON.stringify({
-            result: "success",
-            success: true,
-            scriptVersion: "4.2",
-            backupType: "google_sheet",
-            deduplicated: true,
-            fileId: existingId,
-            spreadsheetId: existingId,
-            title: sheetTitle,
-            url: existingUrl,
-            viewUrl: existingUrl,
-            spreadsheetUrl: existingUrl
-          });
-          if (reqKey) CacheService.getScriptCache().put(reqKey, dupOut, 120);
-          return ContentService.createTextOutput(dupOut).setMimeType(ContentService.MimeType.JSON);
-        }
-      } catch (dedupErr) {}
-      var ss = SpreadsheetApp.create(sheetTitle);
-      var sh = ss.getSheets()[0];
-      sh.setName("Members");
+      } catch (cacheReadErr) {}
 
-      var grid = [];
-      if (Array.isArray(data.headers) && data.headers.length > 0) {
-        grid.push(data.headers.map(function(h) { return String(h || ""); }));
-      }
-      if (Array.isArray(data.rows)) {
-        for (var rIdx = 0; rIdx < data.rows.length; rIdx++) {
-          if (Array.isArray(data.rows[rIdx])) {
-            grid.push(data.rows[rIdx].map(function(c) { return c === undefined || c === null ? "" : String(c); }));
-          }
-        }
-      }
-      if (grid.length > 0 && grid[0].length > 0) {
-        sh.getRange(1, 1, grid.length, grid[0].length).setValues(grid);
-        sh.setFrozenRows(1);
-        sh.getRange(1, 1, 1, grid[0].length).setFontWeight("bold").setBackground("#103d2b").setFontColor("#ffffff");
-      }
-      SpreadsheetApp.flush();
-
-      var sheetFile = DriveApp.getFileById(ss.getId());
-      var movedToTargetFolder = false;
-      try {
-        sheetFile.moveTo(backupFolder);
-        movedToTargetFolder = true;
-      } catch (mvErr) {
-        try {
-          sheetFile.moveTo(getOrCreateFallbackArchiveFolder_());
-        } catch (fbMvErr) {}
-      }
-      try {
-        sheetFile.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
-      } catch (bShareErr) {}
-
-      var ssId = ss.getId();
-      var ssUrl = ss.getUrl();
-      var jsonOut = JSON.stringify({
-        result: "success",
-        success: true,
-        scriptVersion: "4.2",
-        backupType: "google_sheet",
-        movedToTargetFolder: movedToTargetFolder,
-        fileId: ssId,
-        spreadsheetId: ssId,
-        title: sheetTitle,
-        url: ssUrl,
-        viewUrl: ssUrl,
-        spreadsheetUrl: ssUrl
+      var backupOutcome = runDailySheetBackupToDrive({
+        folderId: data.folderId,
+        title: data.title,
+        retentionDays: data.retentionDays || 5,
+        copyEntireSpreadsheet: data.copyEntireSpreadsheet !== false,
+        pruneFileIds: data.pruneFileIds,
+        headers: data.headers,
+        rows: data.rows
       });
+      var jsonOut = JSON.stringify(backupOutcome);
       try {
         if (reqKey) CacheService.getScriptCache().put(reqKey, jsonOut, 120);
       } catch (cachePutErr) {}
@@ -8299,8 +8472,8 @@ function doGet(e) {
 []
   </script>
 
-  <script src="./assets/siara-app-core.min.js?v=81ae1facd0"></script>
-  <script defer src="./assets/ui-modern-shell.min.js?v=68d5a19514"></script>
+  <script src="./assets/siara-app-core.min.js?v=eb9fb966a2"></script>
+  <script src="./assets/ui-modern-shell.min.js?v=23f8710748"></script>
 
 <script type="module">
   import { submitContact, trackVisitor } from './src/api.js';
@@ -8713,9 +8886,9 @@ function doGet(e) {
       <span>Menu</span>
     </button>
   </nav>
-  <script defer src="./branchStructure.js"></script>
+  <script defer src="./branchStructure.js?v=20261216b"></script>
   <script defer src="./appEnhancements.js"></script>
-  <script defer src="./clanUxSuite.js?v=20261212a"></script>
+  <script defer src="./clanUxSuite.js?v=20261217a"></script>
   <script defer src="./clanHeritageSuite.js?v=20261212a"></script>
 </body>
 </html>

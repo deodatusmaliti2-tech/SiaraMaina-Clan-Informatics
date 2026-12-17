@@ -1589,34 +1589,10 @@
   }
 
   function mountQuickStrip() {
-    if (document.getElementById("clanUxQuickStrip")) return;
-    var header = document.querySelector("header");
-    if (!header || !header.parentNode) return;
-
-    var strip = document.createElement("div");
-    strip.id = "clanUxQuickStrip";
-    strip.className = "cux-strip";
-    strip.setAttribute("role", "region");
-    strip.setAttribute("aria-label", "Quick Family Tools");
-    strip.innerHTML =
-      '<div class="cux-strip-group">' +
-        '<span class="cux-strip-label">Family Tools</span>' +
-        '<button type="button" class="cux-btn" id="cuxStripKinBtn">How Are We Related?</button>' +
-        '<button type="button" class="cux-btn" id="cuxStripMilestonesBtn">Birthdays &amp; Remembrances</button>' +
-      '</div>' +
-      '<div class="cux-strip-group">' +
-        '<button type="button" class="cux-btn" id="cuxStripReviewBtn" style="display:none;">Link Review</button>' +
-        '<button type="button" class="cux-btn cux-btn-primary" id="cuxStripHubBtn" style="display:none;">Admin Hub</button>' +
-      '</div>';
-
-    header.parentNode.insertBefore(strip, header.nextSibling);
-
-    document.getElementById("cuxStripKinBtn").onclick = function () { window.openClanKinshipExplorer(); };
-    document.getElementById("cuxStripMilestonesBtn").onclick = function () { window.openClanMilestonesModal("birthdays"); };
-    document.getElementById("cuxStripReviewBtn").onclick = function () { window.openLinkReviewQueueModal(); };
-    document.getElementById("cuxStripHubBtn").onclick = function () { window.openAdminControlHub(); };
-
-    updateStripCounters();
+    var existing = document.getElementById("clanUxQuickStrip");
+    if (existing && existing.parentNode) {
+      existing.parentNode.removeChild(existing);
+    }
   }
 
   // ==========================================================================

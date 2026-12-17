@@ -53,6 +53,7 @@ import {
   runAutoBackupNow,
   resolveAutoBackupFile,
 } from "./backupScheduler";
+import { createGoogleSheetDriveBackup } from "./driveBackup";
 
 export const spreadsheetConfigFile = path.resolve(process.cwd(), "data/spreadsheet_config.json");
 export const DEFAULT_SHEETS_WEB_APP_URL = QUEUE_DEFAULT_SHEETS_URL;
@@ -4712,234 +4713,25 @@ apiRouter.get("/metrics", requireAdmin, async (_req: Request, res: Response) => 
   }
 });
 
-let activeSheetBackupPromise: Promise<any> | null = null;
-const completedBackupsByRequestId = new Map<string, { expiresAt: number; payload: any }>();
-let lastCompletedSheetBackup: { timestamp: number; folderId: string; memberCount: number; payload: any } | null = null;
-
 apiRouter.post("/db/backup", requireStrictAdmin, async (req: Request, res: Response) => {
   try {
     const actor = (req as any).user;
-    const requestId = String(req.body?.requestId || "").trim().slice(0, 120);
-
-    // 1. Idempotency check by requestId
-    if (requestId) {
-      const cached = completedBackupsByRequestId.get(requestId);
-      if (cached && cached.expiresAt > Date.now()) {
-        return res.json({ ...cached.payload, deduplicated: true });
-      }
-    }
-
-    // 2. Join any currently in-flight backup execution instead of creating a second copy
-    if (activeSheetBackupPromise) {
-      const sharedPayload = await activeSheetBackupPromise;
-      return res.json({ ...sharedPayload, deduplicated: true });
-    }
-
-    let activeMembers = await dbEngine.getMembers(false);
-    if ((!Array.isArray(activeMembers) || activeMembers.length === 0) && Array.isArray(req.body?.records) && req.body.records.length > 0) {
-      activeMembers = req.body.records.slice(0, 10000);
-    }
-
-    const { headers, rows, sortedCount } = buildAllMembersSheetGrid(activeMembers);
-
-    // Resolve configured Google Drive Folder ID & Apps Script Web App URL safely
-    let sheetCfg: any = {};
-    try {
-      if (fs.existsSync(spreadsheetConfigFile)) {
-        sheetCfg = JSON.parse(fs.readFileSync(spreadsheetConfigFile, "utf-8")) || {};
-      }
-    } catch {}
-
-    const requestedFolderId = String(req.body?.folderId || "").trim();
-    const configuredFolderId = String(sheetCfg.driveFolderId || sheetCfg.folderId || "").trim();
-    const folderId = /^[a-zA-Z0-9_-]{10,120}$/.test(requestedFolderId)
-      ? requestedFolderId
-      : (/^[a-zA-Z0-9_-]{10,120}$/.test(configuredFolderId) ? configuredFolderId : DEFAULT_BACKUP_DRIVE_FOLDER_ID);
-    const driveFolderUrl = `https://drive.google.com/drive/folders/${folderId}`;
-
-    // 3. Prevent accidental double-click / auto-run + manual-button duplicate within 20 seconds
-    if (
-      lastCompletedSheetBackup &&
-      Date.now() - lastCompletedSheetBackup.timestamp < 20_000 &&
-      lastCompletedSheetBackup.folderId === folderId &&
-      lastCompletedSheetBackup.memberCount === sortedCount &&
-      lastCompletedSheetBackup.payload?.sheetSaved
-    ) {
-      return res.json({ ...lastCompletedSheetBackup.payload, deduplicated: true });
-    }
-
-    const requestedWebApp = String(req.body?.webAppUrl || "").trim();
-    const configuredWebApp = String(sheetCfg.webAppUrl || "").trim();
-    const targetWebAppUrl = /^https:\/\/script\.google\.com\/macros\/s\/[a-zA-Z0-9_-]+\/exec$/i.test(requestedWebApp)
-      ? requestedWebApp
-      : (/^https:\/\/script\.google\.com\/macros\/s\/[a-zA-Z0-9_-]+\/exec$/i.test(configuredWebApp)
-        ? configuredWebApp
-        : DEFAULT_SHEETS_WEB_APP_URL);
-
-    activeSheetBackupPromise = (async () => {
-      const createdAt = new Date().toISOString();
-      const readableStamp = createdAt.slice(0, 19).replace("T", " ").replace(/:/g, "-");
-      const sheetTitle = `ZZ - SiaraMaina Clan Backup - ${readableStamp}`;
-
-      let sheetSaved = false;
-      let driveFileId = "";
-      let driveViewUrl = "";
-      let driveError: string | null = null;
-      let needsScriptUpdate = false;
-      let needsDriveAuth = false;
-
-      try {
-        const controller = new AbortController();
-        const timeout = setTimeout(() => controller.abort(), 60_000);
-        let resp: globalThis.Response;
-        try {
-          resp = await fetch(targetWebAppUrl, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              action: "createBackupSheet",
-              requestId: requestId || undefined,
-              folderId,
-              title: sheetTitle,
-              headers,
-              rows,
-            }),
-            redirect: "follow",
-            signal: controller.signal,
-          });
-        } finally {
-          clearTimeout(timeout);
-        }
-
-        const rawText = await resp.text();
-        let parsed: any = null;
-        try {
-          parsed = JSON.parse(rawText);
-        } catch {}
-
-        const returnedUrl = String(parsed?.viewUrl || parsed?.url || parsed?.spreadsheetUrl || "").trim();
-        const returnedId = String(parsed?.fileId || parsed?.spreadsheetId || "").trim();
-        const createdGoogleSheet = Boolean(
-          parsed &&
-          returnedId &&
-          (parsed.backupType === "google_sheet" || returnedUrl.includes("docs.google.com/spreadsheets/d/"))
-        );
-
-        if (createdGoogleSheet) {
-          sheetSaved = true;
-          driveFileId = returnedId;
-          driveViewUrl = returnedUrl || `https://docs.google.com/spreadsheets/d/${driveFileId}/edit`;
-        } else {
-          needsDriveAuth =
-            rawText.includes("DriveApp") ||
-            rawText.includes("SpreadsheetApp") ||
-            rawText.includes("accounts.google.com") ||
-            Boolean(parsed?.error && String(parsed.error).toLowerCase().includes("permission"));
-
-          if (parsed && parsed.result === "success" && !returnedId) {
-            needsScriptUpdate = true;
-            driveError = "Deployed Apps Script does not include createBackupSheet (v4.2) yet.";
-          } else {
-            driveError =
-              parsed?.error ||
-              parsed?.message ||
-              (needsDriveAuth
-                ? "Google Apps Script Spreadsheet/Drive authorization is required."
-                : `Apps Script returned status ${resp.status}.`);
-          }
-        }
-      } catch (uploadErr: any) {
-        driveError = uploadErr?.message || "Could not reach Google Apps Script endpoint.";
-      }
-
-      if (sheetSaved) {
-        const logMap = readDriveBackupsLog();
-        logMap[driveFileId] = {
-          id: driveFileId,
-          filename: sheetTitle,
-          title: sheetTitle,
-          format: "Google Sheet",
-          memberCount: sortedCount,
-          driveSaved: true,
-          sheetSaved: true,
-          driveFileId,
-          driveViewUrl,
-          driveFolderId: folderId,
-          driveFolderUrl,
-          createdAt,
-          createdBy: actor?.email || "admin",
-        };
-        writeDriveBackupsLog(logMap);
-
-        try {
-          await dbEngine.addAuditLog({
-            id: "log-" + Date.now() + "-" + crypto.randomBytes(2).toString("hex"),
-            eventType: "DATABASE_GOOGLE_SHEET_BACKUP",
-            action: `${actor?.email || "Admin"} saved Google Sheet backup "${sheetTitle}" (${sortedCount} members) in Google Drive (${driveFileId}).`,
-            actorEmail: actor?.email || "admin",
-            targetId: driveFileId,
-            timestamp: createdAt,
-          });
-        } catch {}
-
-        syncManager.broadcast("backup_created", {
-          filename: sheetTitle,
-          title: sheetTitle,
-          format: "Google Sheet",
-          memberCount: sortedCount,
-          driveSaved: true,
-          sheetSaved: true,
-          driveFileId,
-          driveViewUrl,
-          driveFolderId: folderId,
-          driveFolderUrl,
-          createdAt,
-        });
-      }
-
-      const responsePayload = {
-        success: true,
-        sheetSaved,
-        driveSaved: sheetSaved,
-        needsScriptUpdate,
-        needsDriveAuth,
-        filename: sheetTitle,
-        title: sheetTitle,
-        format: "Google Sheet",
-        memberCount: sortedCount,
-        driveFileId,
-        driveViewUrl,
-        driveFolderId: folderId,
-        driveFolderUrl,
-        driveError,
-        sheetData: sheetSaved ? undefined : { headers, rows },
-        createdAt,
-      };
-
-      if (sheetSaved) {
-        lastCompletedSheetBackup = {
-          timestamp: Date.now(),
-          folderId,
-          memberCount: sortedCount,
-          payload: responsePayload,
-        };
-        if (requestId) {
-          completedBackupsByRequestId.set(requestId, {
-            expiresAt: Date.now() + 120_000,
-            payload: responsePayload,
-          });
-        }
-      }
-
-      return responsePayload;
-    })();
-
-    try {
-      const payload = await activeSheetBackupPromise;
-      res.json(payload);
-    } finally {
-      activeSheetBackupPromise = null;
-    }
+    const schedule = getBackupSchedule();
+    const retentionDays = Math.max(
+      1,
+      Math.min(365, Math.round(Number(req.body?.retentionDays ?? schedule.retentionDays ?? schedule.retentionCount) || 5))
+    );
+    const payload = await createGoogleSheetDriveBackup({
+      actorEmail: actor?.email || "admin",
+      trigger: "manual",
+      requestId: String(req.body?.requestId || "").trim().slice(0, 120),
+      folderId: String(req.body?.folderId || "").trim(),
+      webAppUrl: String(req.body?.webAppUrl || "").trim(),
+      fallbackRecords: Array.isArray(req.body?.records) ? req.body.records : undefined,
+      dailyBackup: Boolean(req.body?.dailyBackup),
+      retentionDays,
+    });
+    res.json(payload);
   } catch (err: any) {
     console.error("[/api/db/backup] Error:", err);
     res.status(500).json({ success: false, error: err?.message || "Failed to create Google Sheet database backup." });
@@ -5126,15 +4918,19 @@ apiRouter.post("/db/backup/schedule", requireStrictAdmin, async (req: Request, r
 
     if (
       typeof body.enabled === "boolean" ||
+      typeof body.driveBackupEnabled === "boolean" ||
       body.frequency === "daily" ||
       body.frequency === "weekly" ||
-      typeof body.retentionCount === "number"
+      typeof body.retentionCount === "number" ||
+      typeof body.retentionDays === "number"
     ) {
       updateBackupSchedule(
         {
           enabled: typeof body.enabled === "boolean" ? body.enabled : undefined,
+          driveBackupEnabled: typeof body.driveBackupEnabled === "boolean" ? body.driveBackupEnabled : undefined,
           frequency: body.frequency,
           retentionCount: typeof body.retentionCount === "number" ? body.retentionCount : undefined,
+          retentionDays: typeof body.retentionDays === "number" ? body.retentionDays : undefined,
         },
         user?.email || "admin"
       );

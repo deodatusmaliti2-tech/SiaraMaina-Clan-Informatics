@@ -1,5 +1,41 @@
 [
   {
+    "id": "audit-1797507491640-ia81ew",
+    "eventType": "AUTO_BACKUP_SNAPSHOT",
+    "action": "AUTO_BACKUP_SNAPSHOT",
+    "actorEmail": "system-scheduler",
+    "targetId": "BACKUP",
+    "targetName": "siaramaina_auto_backup_2026-12-17_11-38-10.json",
+    "details": "Created automated snapshot siaramaina_auto_backup_2026-12-17_11-38-10.json (186 active members; keep last 5 days) + Google Drive full Sheet backup \"ZZ - SiaraMaina Clan Backup - 2026-12-17\".",
+    "timestamp": "2026-12-17T11:38:10.065Z"
+  },
+  {
+    "id": "log-1797507491639-f891",
+    "eventType": "DAILY_GOOGLE_DRIVE_BACKUP",
+    "action": "system-scheduler saved daily Google Sheet backup \"ZZ - SiaraMaina Clan Backup - 2026-12-17\" (186 members) to Google Drive (1K0mSmRE78xo96vXzrd64nqaQI5x2_Z3tOC5iPlfFpCM).",
+    "actorEmail": "system-scheduler",
+    "targetId": "1K0mSmRE78xo96vXzrd64nqaQI5x2_Z3tOC5iPlfFpCM",
+    "timestamp": "2026-12-17T11:38:10.164Z"
+  },
+  {
+    "id": "audit-1797442303623-ljz3wy",
+    "eventType": "AUTO_BACKUP_SNAPSHOT",
+    "action": "AUTO_BACKUP_SNAPSHOT",
+    "actorEmail": "system-scheduler",
+    "targetId": "BACKUP",
+    "targetName": "siaramaina_auto_backup_2026-12-16_17-31-38.json",
+    "details": "Created automated snapshot siaramaina_auto_backup_2026-12-16_17-31-38.json (185 active members; keep last 5 days) + Google Drive full Sheet backup \"ZZ - SiaraMaina Clan Backup - 2026-12-16\".",
+    "timestamp": "2026-12-16T17:31:38.282Z"
+  },
+  {
+    "id": "log-1797442303622-1dd5",
+    "eventType": "DAILY_GOOGLE_DRIVE_BACKUP",
+    "action": "system-scheduler saved daily Google Sheet backup \"ZZ - SiaraMaina Clan Backup - 2026-12-16\" (185 members) to Google Drive (1CrTQg8URXSir2AhuN60lsNmhOC88aUPkE2XZOuDW5WM).",
+    "actorEmail": "system-scheduler",
+    "targetId": "1CrTQg8URXSir2AhuN60lsNmhOC88aUPkE2XZOuDW5WM",
+    "timestamp": "2026-12-16T17:31:38.388Z"
+  },
+  {
     "id": "log-1795777552706",
     "eventType": "USER_DELETED",
     "action": "Administrator deodatusmaliti2@gmail.com deleted user user-smoke-1795777552670 (smoke.test@example.com)",

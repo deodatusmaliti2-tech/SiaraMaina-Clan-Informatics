@@ -221,6 +221,22 @@
       }
     });
 
+    // Close Admin & Sync dropdown immediately whenever clicking any other button or area outside #adminToolsMenuWrap
+    document.addEventListener("click", function (ev) {
+      if (panel.classList.contains("open") && (!ev.target || !wrap.contains(ev.target))) {
+        panel.classList.remove("open");
+        trigger.setAttribute("aria-expanded", "false");
+      }
+    }, true);
+
+    // Also close on Escape key
+    document.addEventListener("keydown", function (ev) {
+      if (ev.key === "Escape" && panel.classList.contains("open")) {
+        panel.classList.remove("open");
+        trigger.setAttribute("aria-expanded", "false");
+      }
+    });
+
     // Keep aria-expanded synced whenever another menu or outside click closes adminToolsMenu
     document.addEventListener("click", function () {
       setTimeout(function () {

@@ -1,19 +1,12 @@
 {
   "firestoreEnabled": true,
   "sheetsEnabled": true,
-  "pendingReconcileToFirestore": true,
+  "pendingReconcileToFirestore": false,
   "pendingReconcileToSheets": false,
   "pendingSheetMemberIds": [],
   "pendingSheetDeletedIds": [],
   "pendingFirestoreMemberIds": [],
-  "pendingFirestoreDeletedIds": [
-    "rec-1797433665642-cnyxh",
-    "rec-1797427613149-ej8gh",
-    "rec-1797433556551-kwq2g",
-    "rec-1797433490774-s05za",
-    "rec-1797433605131-jvvsq",
-    "rec-1797433625170-re3vp"
-  ],
+  "pendingFirestoreDeletedIds": [],
   "lastFirestoreDisabledAt": "2026-12-01T13:16:16.564Z",
   "lastSheetsDisabledAt": "2026-12-01T13:16:17.283Z",
   "updatedAt": "2026-12-15T11:50:21.397Z",

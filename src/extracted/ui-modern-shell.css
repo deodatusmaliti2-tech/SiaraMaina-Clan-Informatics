@@ -29,7 +29,7 @@
    MODERN STREAMLINED HERITAGE MODE (default ON; toggleable to Classic anytime)
    ============================================================================ */
 body.modern-heritage-ui header.topbar {
-  background: linear-gradient(105deg, #0a3525 0%, #103d2b 54%, #15583d 100%);
+  background: linear-gradient(105deg, #0a3525 0%, #103d2b 54%, #15583d 100%) !important;
   border-bottom: 1.5px solid rgba(233, 191, 82, 0.85);
   box-shadow: 0 6px 20px rgba(5, 37, 24, 0.22);
 }
@@ -39,7 +39,7 @@ body.modern-heritage-ui header.topbar .topbar-inner {
   min-height: 76px;
   padding-top: 8px;
   padding-bottom: 8px;
-  background: transparent;
+  background: transparent !important;
 }
 
 body.modern-heritage-ui header.topbar .brand {
@@ -65,6 +65,16 @@ body.modern-heritage-ui #appBuildVersionBadge {
 
 /* Hide redundant micro-labels ("Explore", "Tools") above nav groups */
 body.modern-heritage-ui header.topbar .command-label {
+  display: none !important;
+}
+
+/* Prevent legacy standalone admin buttons from flashing in the top bar before reparenting into #adminToolsMenu */
+body.modern-heritage-ui header.topbar .command-group > #topbarDataSheetsBtn,
+body.modern-heritage-ui header.topbar .command-group > #topbarAppsScriptBtn,
+body.modern-heritage-ui header.topbar .command-group > #cloudDbBtn,
+body.modern-heritage-ui header.topbar .command-group > #topbarRecycleBinBtn,
+body.modern-heritage-ui header.topbar .command-group > #topbarDiagnosticsBtn,
+body.modern-heritage-ui header.topbar .command-group > #topbarUserMgmtBtn {
   display: none !important;
 }
 

@@ -216,53 +216,10 @@
     "sheetConfirmedDeletedAt": "2026-12-04T06:57:43.444Z"
   },
   {
-    "id": "rec-1797420986151-ic4sg",
-    "firstName": "MEMBER",
-    "deletedAt": "2026-12-16T13:16:32.098Z",
+    "id": "rec-1797439763718-h9zga",
+    "firstName": "EVA",
+    "deletedAt": "2026-12-17T17:24:33.415Z",
     "deletedBy": "google_sheets_sync",
-    "sheetConfirmedDeletedAt": "2026-12-16T13:16:32.125Z"
-  },
-  {
-    "id": "rec-1797433665642-cnyxh",
-    "clanMemberNumber": "CLAN-000191",
-    "firstName": "HARAKA",
-    "deletedAt": "2026-12-16T15:08:13.180Z",
-    "deletedBy": "google_sheets_sync",
-    "sheetConfirmedDeletedAt": "2026-12-16T15:08:13.311Z"
-  },
-  {
-    "id": "rec-1797427613149-ej8gh",
-    "firstName": "RAIN",
-    "deletedAt": "2026-12-16T15:08:13.205Z",
-    "deletedBy": "google_sheets_sync",
-    "sheetConfirmedDeletedAt": "2026-12-16T15:08:13.311Z"
-  },
-  {
-    "id": "rec-1797433556551-kwq2g",
-    "firstName": "SASA",
-    "deletedAt": "2026-12-16T15:08:13.232Z",
-    "deletedBy": "google_sheets_sync",
-    "sheetConfirmedDeletedAt": "2026-12-16T15:08:13.311Z"
-  },
-  {
-    "id": "rec-1797433490774-s05za",
-    "firstName": "EVENING",
-    "deletedAt": "2026-12-16T15:08:13.252Z",
-    "deletedBy": "google_sheets_sync",
-    "sheetConfirmedDeletedAt": "2026-12-16T15:08:13.311Z"
-  },
-  {
-    "id": "rec-1797433605131-jvvsq",
-    "firstName": "UPENDO",
-    "deletedAt": "2026-12-16T15:08:13.273Z",
-    "deletedBy": "google_sheets_sync",
-    "sheetConfirmedDeletedAt": "2026-12-16T15:08:13.311Z"
-  },
-  {
-    "id": "rec-1797433625170-re3vp",
-    "firstName": "UPESI",
-    "deletedAt": "2026-12-16T15:08:13.293Z",
-    "deletedBy": "google_sheets_sync",
-    "sheetConfirmedDeletedAt": "2026-12-16T15:08:13.311Z"
+    "sheetConfirmedDeletedAt": "2026-12-17T17:24:38.714Z"
   }
 ]
